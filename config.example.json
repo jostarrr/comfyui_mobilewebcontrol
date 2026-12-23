@@ -1,0 +1,38 @@
+{
+  "port": 8788,
+  "host": "0.0.0.0",
+  "comfyUrl": "http://127.0.0.1:8188",
+  "comfyDesktopExe": "C:\\Path\\To\\Comfy Desktop.exe",
+  "comfyPythonExe": "C:\\ComfyUI\\.venv\\Scripts\\python.exe",
+  "ffmpegExe": "C:\\Path\\To\\ffmpeg.exe",
+  "comfyInputDir": "C:\\ComfyUI\\input",
+  "comfyOutputDir": "C:\\ComfyUI\\output",
+  "extraOutputDirs": [],
+  "workflowsDir": "C:\\ComfyUI\\user\\default\\workflows",
+  "loraDirs": [
+    "C:\\ComfyUI\\models\\loras"
+  ],
+  "bookmarks": [
+    {
+      "name": "ComfyUI 输入 (input)",
+      "path": "C:\\ComfyUI\\input",
+      "icon": "upload"
+    },
+    {
+      "name": "ComfyUI 输出 (output)",
+      "path": "C:\\ComfyUI\\output",
+      "icon": "image"
+    },
+    {
+      "name": "ComfyUI 工作流",
+      "path": "C:\\ComfyUI\\user\\default\\workflows",
+      "icon": "workflow"
+    }
+  ],
+  "auth": {
+    "enabled": true,
+    "salt": "",
+    "passwordHash": "",
+    "sessionSecret": ""
+  }
+}

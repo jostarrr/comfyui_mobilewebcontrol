@@ -1,0 +1,624 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="ComfyStudio" />
+  <meta name="theme-color" content="#09090b" />
+  <title>ComfyStudio · Mobile</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  <link rel="apple-touch-icon" href="/icon.svg" />
+  <link rel="stylesheet" href="/style.css?v=19" />
+</head>
+<body>
+  <!-- Auth Overlay -->
+  <div id="auth-screen" class="auth-screen hidden">
+    <div class="auth-card">
+      <div class="auth-mark">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="3" width="7" height="7" rx="2"/>
+          <rect x="14" y="3" width="7" height="7" rx="2"/>
+          <rect x="14" y="14" width="7" height="7" rx="2"/>
+          <rect x="3" y="14" width="7" height="7" rx="2"/>
+        </svg>
+      </div>
+      <h1>ComfyStudio</h1>
+      <p class="auth-sub">远程工作流控制台与本地文件中心</p>
+      <form id="login-form" class="auth-form">
+        <input id="login-password" type="password" inputmode="text" placeholder="访问密码" autocomplete="current-password" required />
+        <button type="submit" class="btn btn-solid btn-block" id="login-btn">解锁进入</button>
+      </form>
+      <p id="login-error" class="auth-error hidden"></p>
+      <p class="auth-hint">受私有网络与会话令牌保护</p>
+    </div>
+  </div>
+
+  <!-- Main App Shell -->
+  <div id="app-shell" class="app-shell hidden">
+    <!-- Sticky Header -->
+    <header class="app-header">
+      <div class="header-left">
+        <button class="status-pill" id="header-status-pill" title="点击刷新状态">
+          <span class="dot offline" id="status-dot"></span>
+          <span id="status-text">检测中</span>
+        </button>
+      </div>
+      <div class="header-right">
+        <span class="metric-chip hidden" id="vram-badge">VRAM --</span>
+        <button class="icon-btn" id="btn-refresh-global" aria-label="刷新">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Live Progress Banner -->
+    <div id="live-banner" class="live-banner hidden">
+      <div class="live-banner-row">
+        <img id="live-preview-thumb" class="live-preview-thumb hidden" alt="预览" />
+        <div class="live-banner-info">
+          <div class="live-title-row">
+            <span id="live-node-name" class="live-node-name">正在运行</span>
+            <span id="live-queue-badge" class="pill-mini">队列 0</span>
+          </div>
+          <div class="progress-track">
+            <div id="live-progress-bar" class="progress-fill" style="width:0%"></div>
+          </div>
+          <div class="live-sub-row">
+            <span id="live-progress-text">等待节点执行...</span>
+            <button id="btn-banner-interrupt" class="btn-tiny btn-danger-soft">中断</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Main Scrollable Viewport -->
+    <main class="app-main">
+      <!-- TAB 1: WORKFLOW STUDIO -->
+      <section id="tab-run" class="tab-panel active">
+        <div id="comfy-offline-card" class="surface-card warning-surface hidden">
+          <div class="card-row-between">
+            <div>
+              <div class="card-title">ComfyUI 未启动</div>
+              <div class="card-desc">远程拉起电脑端的 Comfy Desktop，或先管理本地文件。</div>
+            </div>
+            <button id="btn-quick-launch" class="btn btn-solid btn-sm">启动</button>
+          </div>
+        </div>
+
+        <div class="section-header">
+          <h2>工作流</h2>
+          <div class="section-actions">
+            <label class="btn btn-outline btn-xs">
+              <svg class="ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+              导入
+              <input type="file" id="import-workflow-input" accept=".json,application/json" hidden />
+            </label>
+            <button class="btn btn-outline btn-xs" id="btn-pick-workflow-pc">盘内选取</button>
+          </div>
+        </div>
+
+        <div id="workflow-chips" class="wf-list">
+          <div class="muted-text" style="padding:10px;">加载中...</div>
+        </div>
+
+        <div id="workflow-workspace" class="hidden">
+          <div class="wf-meta-bar">
+            <div class="wf-title-wrap">
+              <h3 id="wf-current-name">--</h3>
+              <span id="wf-format-badge" class="pill-mini">--</span>
+            </div>
+            <div class="seg-control">
+              <button class="seg-btn active" data-mode="quick">常用</button>
+              <button class="seg-btn" data-mode="all">全部</button>
+            </div>
+          </div>
+
+          <div class="wf-toolbar">
+            <div class="search-wrap">
+              <svg class="search-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+              <input type="search" id="wf-param-search" class="search-input" placeholder="筛选节点或参数..." />
+            </div>
+            <button class="btn btn-outline btn-xs" id="btn-reset-draft" title="清除草稿恢复原值">重置</button>
+            <button class="btn btn-outline btn-xs" id="btn-write-back" title="把修改写回电脑原工作流">写回</button>
+          </div>
+
+          <div id="wf-draft-indicator" class="draft-indicator hidden">已自动记忆当前草稿参数</div>
+          <div id="wf-warnings-box" class="wf-warnings-box hidden"></div>
+
+          <!-- Core Nodes in exact workflow order: LoRA -> Size -> Trigger/Prefix -> Prompts -> Seed/KSampler -->
+          <div id="wf-nodes-container" class="nodes-list"></div>
+
+          <!-- Dedicated K2 Editorial Studio Launcher Card -->
+          <div id="k2-studio-card" class="k2-launch-card hidden" style="margin-top:12px;"></div>
+
+          <!-- K2 Character + Motif Quick Combos Library -->
+          <div id="k2-combos-card" class="surface-card hidden">
+            <div class="card-head-row" style="margin-bottom:8px;">
+              <div>
+                <div class="card-title">母题 · 角色组合快捷库</div>
+                <div class="card-desc">点一下一键套用角色、母题、画幅与 LoRA 配比</div>
+              </div>
+              <button type="button" class="btn btn-outline btn-xs" id="btn-save-k2-combo">+ 存当前</button>
+            </div>
+            <div id="k2-combos-grid" class="k2-combos-grid"></div>
+          </div>
+
+          <!-- Upscale & Post-Processing Pipeline Card (LAST in workflow order!) -->
+          <div id="pipeline-stages-card" class="surface-card hidden">
+            <div class="card-head-row">
+              <div>
+                <div class="card-title">画质与超分管线</div>
+                <div class="card-desc">一键切换出图档位，或单独开关二采与 4K 超分</div>
+              </div>
+              <span id="pipeline-active-count" class="pill-mini">0 开启</span>
+            </div>
+            <div id="pipeline-tier-presets" class="tier-presets-row"></div>
+            <div id="pipeline-stages-list" class="stage-list"></div>
+          </div>
+        </div>
+
+        <div id="workflow-empty" class="empty-state">
+          <div class="empty-ic-wrap">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+          </div>
+          <p>选择上方工作流开始控制</p>
+        </div>
+
+        <div class="run-bar-spacer"></div>
+      </section>
+
+      <!-- TAB 2: GALLERY -->
+      <section id="tab-gallery" class="tab-panel">
+        <div class="section-header">
+          <h2>画廊</h2>
+          <div class="seg-control">
+            <button class="seg-btn active" id="gallery-src-local">本地输出</button>
+            <button class="seg-btn" id="gallery-src-history">运行历史</button>
+          </div>
+        </div>
+        <div id="gallery-grid" class="gallery-grid"></div>
+        <div id="gallery-empty" class="empty-state hidden">
+          <div class="empty-ic-wrap">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+          </div>
+          <p>暂无出图记录</p>
+        </div>
+      </section>
+
+      <!-- TAB 3: FAST PC FILE MANAGER -->
+      <section id="tab-files" class="tab-panel">
+        <div class="section-header">
+          <h2>电脑文件</h2>
+          <div class="section-actions">
+            <button class="btn btn-outline btn-xs" id="btn-toggle-bookmark">收藏</button>
+            <button class="btn btn-outline btn-xs" id="btn-new-folder">新建</button>
+          </div>
+        </div>
+
+        <div id="file-drives-row" class="h-scroll-chips compact"></div>
+        <div id="file-bookmarks-row" class="h-scroll-chips compact"></div>
+
+        <div class="surface-card file-nav-card">
+          <div class="file-path-row">
+            <button class="btn btn-outline btn-xs" id="btn-dir-up">
+              <svg class="ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="18 15 12 9 6 15"/></svg>
+              上级
+            </button>
+            <div id="file-current-path" class="file-path-text">E:\</div>
+            <span id="file-count-badge" class="pill-mini">0</span>
+          </div>
+          <div class="file-tools-row">
+            <div class="search-wrap" style="flex:1">
+              <svg class="search-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+              <input type="search" id="file-search-input" class="search-input" placeholder="筛选..." />
+            </div>
+            <select id="file-sort-select" class="select-compact">
+              <option value="name:asc">名称</option>
+              <option value="mtime:desc">最新</option>
+              <option value="size:desc">大小</option>
+            </select>
+            <label class="btn btn-solid btn-sm upload-trigger">
+              上传
+              <input type="file" id="file-upload-input" multiple hidden />
+            </label>
+          </div>
+          <div id="upload-progress-box" class="upload-progress-box hidden">
+            <div class="upload-progress-text" id="upload-progress-text">正在上传...</div>
+            <div class="progress-track">
+              <div id="upload-progress-bar" class="progress-fill" style="width:0%"></div>
+            </div>
+          </div>
+        </div>
+
+        <div id="file-list" class="file-list"></div>
+        <button id="btn-files-load-more" class="btn btn-outline btn-block mt-10 hidden">加载更多</button>
+        <div id="file-empty" class="empty-state hidden">
+          <div class="empty-ic-wrap">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+          </div>
+          <p>此文件夹为空</p>
+        </div>
+      </section>
+
+      <!-- TAB 4: SYSTEM & QUEUE CONTROL -->
+      <section id="tab-control" class="tab-panel">
+        <div class="section-header">
+          <h2>系统控制</h2>
+          <button class="btn btn-outline btn-xs" id="btn-refresh-control">刷新</button>
+        </div>
+
+        <div class="surface-card">
+          <div class="card-title">主机与 ComfyUI 状态</div>
+          <div id="control-hardware-info" class="kv-list">
+            <div class="kv-row"><span>状态</span><span>检测中...</span></div>
+          </div>
+          <div class="btn-grid-2 mt-12">
+            <button class="btn btn-solid" id="btn-launch-comfy">启动桌面端</button>
+            <button class="btn btn-outline" id="btn-free-vram">释放显存</button>
+            <button class="btn btn-danger-soft" id="btn-interrupt-task">中断任务</button>
+            <button class="btn btn-outline" id="btn-clear-queue">清空队列</button>
+          </div>
+        </div>
+
+        <div class="surface-card">
+          <div class="card-title">运行队列</div>
+          <div id="control-queue-list" class="queue-list">
+            <div class="muted-text">暂无队列信息</div>
+          </div>
+        </div>
+
+        <div class="surface-card">
+          <div class="card-head-row" style="margin-bottom:6px;">
+            <div class="card-title">最近任务记录</div>
+            <button class="btn btn-outline btn-xs" id="btn-enable-notify">开启完成提醒</button>
+          </div>
+          <div id="control-jobs-list" class="queue-list">
+            <div class="muted-text">暂无记录</div>
+          </div>
+        </div>
+
+        <div class="surface-card">
+          <div class="card-title">连接地址</div>
+          <div id="control-network-list" class="kv-list"></div>
+          <p class="card-desc mt-8">出门 5G/外网请保持电脑与 iPhone 的 Tailscale 登录同一账号并连接。</p>
+        </div>
+
+        <div class="surface-card">
+          <div class="card-title">GitHub 代码同步</div>
+          <div id="control-git-info" class="kv-list">
+            <div class="kv-row"><span>状态</span><span>加载中...</span></div>
+          </div>
+          <div class="btn-grid-2 mt-12">
+            <button class="btn btn-solid" id="btn-git-pull">拉取更新并重启</button>
+            <button class="btn btn-outline" id="btn-git-force-restart">仅重启服务</button>
+          </div>
+          <p class="card-desc mt-8" id="control-git-log">在手机 GitHub 修改并提交后，点此一键同步到电脑并生效。</p>
+        </div>
+
+        <div class="surface-card">
+          <div class="card-title">安全设置</div>
+          <form id="change-password-form" class="stack-form">
+            <input type="password" id="cp-old" placeholder="当前密码" required />
+            <input type="password" id="cp-new" placeholder="新密码 (至少 4 位)" required minlength="4" />
+            <button type="submit" class="btn btn-outline btn-block">修改登录密码</button>
+          </form>
+          <button class="btn btn-ghost btn-block mt-10" id="btn-logout">退出登录</button>
+        </div>
+      </section>
+    </main>
+
+    <!-- Floating Run Bar -->
+    <div id="floating-run-bar" class="floating-run-bar hidden">
+      <div class="run-opts">
+        <label class="mini-check">
+          <input type="checkbox" id="opt-random-seed" checked />
+          <span>随机种子</span>
+        </label>
+        <div class="batch-stepper">
+          <span>批量</span>
+          <select id="opt-batch-count">
+            <option value="1" selected>1</option>
+            <option value="2">2</option>
+            <option value="3">3</option>
+            <option value="4">4</option>
+            <option value="6">6</option>
+            <option value="8">8</option>
+          </select>
+        </div>
+      </div>
+      <button id="btn-run-workflow" class="btn btn-run">
+        <svg class="ic-xs" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+        运行
+      </button>
+    </div>
+
+    <!-- Bottom Navigation Bar -->
+    <nav class="tab-bar">
+      <button class="tab-btn active" data-tab="run">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+        <span class="tab-label">工作台</span>
+      </button>
+      <button class="tab-btn" data-tab="gallery">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+        <span class="tab-label">画廊</span>
+      </button>
+      <button class="tab-btn" data-tab="files">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+        <span class="tab-label">文件</span>
+      </button>
+      <button class="tab-btn" data-tab="control">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        <span class="tab-label">控制</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- K2 EDITORIAL STUDIO FULL-SCREEN MODAL -->
+  <div id="k2-modal" class="modal hidden">
+    <div class="modal-backdrop" data-close="k2-modal"></div>
+    <div class="modal-sheet full k2-sheet">
+      <div class="modal-header">
+        <div>
+          <div class="modal-title">K2 Editorial 工作室</div>
+          <div id="k2-header-summary" class="k2-header-sub">选择角色、母题与画幅</div>
+        </div>
+        <button class="icon-btn" data-close="k2-modal" aria-label="关闭">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+
+      <div class="k2-tabs">
+        <button class="k2-tab active" data-k2tab="motifs">场景母题</button>
+        <button class="k2-tab" data-k2tab="chars">角色库</button>
+        <button class="k2-tab" data-k2tab="options">服装与文字</button>
+        <button class="k2-tab" data-k2tab="preview">实时预览</button>
+      </div>
+
+      <div class="k2-body">
+        <!-- Motifs Pane -->
+        <div id="k2-pane-motifs" class="k2-pane active">
+          <div class="k2-filter-bar">
+            <div class="search-wrap" style="flex:1">
+              <svg class="search-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+              <input type="search" id="k2-motif-search" class="search-input" placeholder="搜索母题中文名 / 标签 / ID..." />
+            </div>
+            <button id="k2-motif-fav-btn" class="btn btn-outline btn-sm">收藏</button>
+          </div>
+          <div id="k2-motif-filters" class="h-scroll-chips compact"></div>
+          <div id="k2-motif-grid" class="k2-grid-motifs"></div>
+          <button id="k2-motif-more" class="btn btn-outline btn-block mt-10 hidden">加载更多母题</button>
+        </div>
+
+        <!-- Characters Pane -->
+        <div id="k2-pane-chars" class="k2-pane">
+          <div class="k2-filter-bar">
+            <div class="search-wrap" style="flex:1">
+              <svg class="search-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+              <input type="search" id="k2-char-search" class="search-input" placeholder="搜索角色 / 作品 (如 甘雨 / miku)..." />
+            </div>
+            <button id="k2-char-fav-btn" class="btn btn-outline btn-sm">收藏</button>
+          </div>
+          <div id="k2-char-work-row" class="h-scroll-chips compact"></div>
+          <div id="k2-char-grid" class="k2-grid-chars"></div>
+          <button id="k2-char-more" class="btn btn-outline btn-block mt-10 hidden">加载更多角色</button>
+        </div>
+
+        <!-- Options Pane -->
+        <div id="k2-pane-options" class="k2-pane">
+          <div class="surface-card">
+            <div class="param-field">
+              <span class="param-label">画幅比例</span>
+              <div id="k2-aspect-chips" class="h-scroll-chips compact"></div>
+            </div>
+            <div class="param-field mt-10">
+              <span class="param-label">服装模板</span>
+              <select id="k2-costume-select"></select>
+            </div>
+            <div class="param-field mt-10">
+              <span class="param-label">快捷单品 (点击填入)</span>
+              <div id="k2-outfit-chips" class="h-scroll-chips compact"></div>
+              <input type="text" id="k2-item-input" placeholder="如 char:default 或 自定义英文服饰标签" />
+            </div>
+          </div>
+
+          <div class="surface-card">
+            <div class="param-field">
+              <span class="param-label">画面英文文字</span>
+              <input type="text" id="k2-display-input" placeholder="留空按母题默认" />
+            </div>
+            <div class="param-field mt-10">
+              <span class="param-label">画面文字模式</span>
+              <select id="k2-textmode-select">
+                <option value="全部替换">全部替换</option>
+                <option value="只留主标题">只留主标题</option>
+              </select>
+            </div>
+            <div class="toggle-row mt-8">
+              <span class="param-label">画面不显示英文</span>
+              <label class="ios-switch"><input type="checkbox" id="k2-notext-toggle" /><span class="ios-slider"></span></label>
+            </div>
+            <div class="toggle-row">
+              <span class="param-label">锁定角色发色</span>
+              <label class="ios-switch"><input type="checkbox" id="k2-hairlock-toggle" /><span class="ios-slider"></span></label>
+            </div>
+            <div class="toggle-row">
+              <span class="param-label">保留 LoRA 服装触发词</span>
+              <label class="ios-switch"><input type="checkbox" id="k2-lora-outfit-toggle" /><span class="ios-slider"></span></label>
+            </div>
+            <div class="toggle-row">
+              <span class="param-label">每次运行重随机种子</span>
+              <label class="ios-switch"><input type="checkbox" id="k2-reroll-toggle" /><span class="ios-slider"></span></label>
+            </div>
+          </div>
+
+          <div class="surface-card">
+            <div class="param-field">
+              <span class="param-label">角色随机池</span>
+              <select id="k2-charpool-select">
+                <option value="关闭">关闭</option>
+                <option value="收藏角色">收藏角色</option>
+                <option value="指定作品">指定作品</option>
+              </select>
+            </div>
+            <div class="param-field mt-8">
+              <span class="param-label">场景随机池</span>
+              <select id="k2-scenepool-select">
+                <option value="关闭">关闭</option>
+                <option value="收藏场景">收藏场景</option>
+                <option value="勾选场景">勾选场景</option>
+              </select>
+            </div>
+            <div class="param-field mt-8">
+              <span class="param-label">覆盖提示词 (留空使用自动生成)</span>
+              <textarea id="k2-override-textarea" class="param-textarea" placeholder="如需微调生成的长文正文，可粘贴或在此直接修改"></textarea>
+            </div>
+          </div>
+        </div>
+
+        <!-- Preview Pane -->
+        <div id="k2-pane-preview" class="k2-pane">
+          <div class="card-row-between mb-8" style="margin-bottom:8px;">
+            <span id="k2-preview-meta" class="muted-text">点击刷新查看生成全文</span>
+            <button id="k2-preview-refresh" class="btn btn-outline btn-xs">刷新预览</button>
+          </div>
+          <pre id="k2-preview-text" class="k2-preview-pre">正在准备...</pre>
+        </div>
+      </div>
+
+      <div class="modal-footer-actions">
+        <button class="btn btn-outline" data-close="k2-modal">取消</button>
+        <button class="btn btn-outline" id="k2-save-combo-btn">存为组合</button>
+        <button class="btn btn-solid" id="k2-apply-btn">应用到工作流</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Media Lightbox Modal -->
+  <div id="media-modal" class="modal hidden">
+    <div class="modal-backdrop" data-close="media-modal"></div>
+    <div class="modal-sheet full">
+      <div class="modal-header">
+        <span id="media-modal-title" class="modal-title">预览</span>
+        <button class="icon-btn" data-close="media-modal" aria-label="关闭">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div id="media-modal-body" class="media-modal-body"></div>
+      <div id="media-modal-meta" class="media-meta-strip hidden"></div>
+      <div id="media-modal-actions" class="modal-footer-actions" style="flex-wrap:wrap;"></div>
+    </div>
+  </div>
+
+  <!-- Touch Mask Painter Modal (for Inpainting on iPhone) -->
+  <div id="mask-modal" class="modal hidden">
+    <div class="modal-backdrop" data-close="mask-modal"></div>
+    <div class="modal-sheet full">
+      <div class="modal-header">
+        <span class="modal-title">涂抹局部重绘蒙版</span>
+        <button class="icon-btn" data-close="mask-modal" aria-label="关闭">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="mask-canvas-wrap">
+        <canvas id="mask-canvas"></canvas>
+      </div>
+      <div class="mask-toolbar">
+        <div class="mask-brush-row">
+          <span class="param-label">画笔</span>
+          <input type="range" id="mask-brush-size" min="8" max="90" value="34" />
+          <span id="mask-brush-label" class="pill-mini">34px</span>
+        </div>
+        <div class="btn-grid-2">
+          <button class="btn btn-outline btn-sm" id="mask-clear-btn">清空重画</button>
+          <button class="btn btn-solid btn-sm" id="mask-save-btn">保存并应用蒙版</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Text / JSON Editor Modal -->
+  <div id="text-modal" class="modal hidden">
+    <div class="modal-backdrop" data-close="text-modal"></div>
+    <div class="modal-sheet full">
+      <div class="modal-header">
+        <span id="text-modal-title" class="modal-title">文件查看</span>
+        <button class="icon-btn" data-close="text-modal" aria-label="关闭">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="text-modal-body">
+        <textarea id="text-modal-editor" spellcheck="false"></textarea>
+      </div>
+      <div class="modal-footer-actions">
+        <button class="btn btn-outline" data-close="text-modal">关闭</button>
+        <button class="btn btn-solid" id="btn-save-text-file">保存修改</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- PC File Picker Modal -->
+  <div id="picker-modal" class="modal hidden">
+    <div class="modal-backdrop" data-close="picker-modal"></div>
+    <div class="modal-sheet tall">
+      <div class="modal-header">
+        <span id="picker-modal-title" class="modal-title">选择电脑文件</span>
+        <button class="icon-btn" data-close="picker-modal" aria-label="关闭">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="picker-toolbar">
+        <div id="picker-drives" class="h-scroll-chips compact"></div>
+        <div class="file-path-row mt-6">
+          <button class="btn btn-outline btn-xs" id="picker-dir-up">上级</button>
+          <div id="picker-path" class="file-path-text">E:\</div>
+        </div>
+      </div>
+      <div id="picker-list" class="picker-list"></div>
+    </div>
+  </div>
+
+  <!-- Action Sheet Modal -->
+  <div id="action-sheet" class="modal hidden">
+    <div class="modal-backdrop" data-close="action-sheet"></div>
+    <div class="modal-sheet bottom">
+      <div class="sheet-handle"></div>
+      <div id="action-sheet-title" class="sheet-title">操作</div>
+      <div id="action-sheet-items" class="sheet-actions"></div>
+      <button class="btn btn-ghost btn-block mt-8" data-close="action-sheet">取消</button>
+    </div>
+  </div>
+
+  <!-- Custom Input / Confirm Dialog -->
+  <div id="dialog-modal" class="modal hidden">
+    <div class="modal-backdrop" id="dialog-backdrop"></div>
+    <div class="modal-sheet center">
+      <div id="dialog-title" class="dialog-title">提示</div>
+      <div id="dialog-message" class="dialog-message hidden"></div>
+      <input id="dialog-input" type="text" class="hidden" />
+      <div class="dialog-actions">
+        <button class="btn btn-outline" id="dialog-cancel">取消</button>
+        <button class="btn btn-solid" id="dialog-ok">确定</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Error Detail Modal -->
+  <div id="error-modal" class="modal hidden">
+    <div class="modal-backdrop" data-close="error-modal"></div>
+    <div class="modal-sheet bottom">
+      <div class="sheet-handle"></div>
+      <div class="dialog-title" style="color:#f87171;margin-bottom:8px;">执行异常</div>
+      <pre id="error-modal-text" class="error-pre"></pre>
+      <button class="btn btn-solid btn-block mt-10" data-close="error-modal">知道了</button>
+    </div>
+  </div>
+
+  <!-- Toast (bottom positioned, never covers header!) -->
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/app.js?v=19"></script>
+</body>
+</html>

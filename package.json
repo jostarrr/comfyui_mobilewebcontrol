@@ -1,0 +1,15 @@
+{
+  "name": "comfyui-mobile-hub",
+  "version": "1.0.0",
+  "description": "iPhone Mobile Control Hub & Full PC File Manager for Local ComfyUI",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js"
+  },
+  "dependencies": {
+    "cookie-parser": "^1.4.7",
+    "express": "^4.21.2",
+    "multer": "^2.5.0",
+    "ws": "^8.18.0"
+  }
+}

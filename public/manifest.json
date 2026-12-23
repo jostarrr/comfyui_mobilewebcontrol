@@ -1,0 +1,18 @@
+{
+  "name": "ComfyUI Mobile Hub",
+  "short_name": "ComfyHub",
+  "description": "iPhone 远程控制本地 ComfyUI 与电脑全盘文件中心",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0b0d12",
+  "theme_color": "#0b0d12",
+  "orientation": "portrait",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

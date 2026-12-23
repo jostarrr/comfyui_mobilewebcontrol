@@ -1,0 +1,17 @@
+# Dependencies
+node_modules/
+
+# Sensitive local config (password hash, session secret, local paths, bookmarks)
+config.json
+
+# All runtime & personal data (thumbs, video cache, LoRA triggers/favorites, backups, logs, wheels)
+data/
+
+# Python bytecode & OS junk
+__pycache__/
+*.pyc
+*.log
+*.tmp
+*.bak.json
+.DS_Store
+Thumbs.db
