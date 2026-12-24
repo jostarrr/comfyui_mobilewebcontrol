@@ -96,7 +96,7 @@ function computeNodePriority(nodeType, title, params) {
   // 5. Prompt switch & Positive prompts
   if (nodeType === 'ComfySwitchNode') return 91;
   if (t.includes('视频提示词') || t.includes('手动输入提示词') || t.includes('manual prompt')) return 90;
-  if (nodeType === 'K2EditorialBuilder' || nodeType === 'MiniMaxH3ImageToVideo' || nodeType === 'EmptyMiniMaxH3LatentAV') return 89;
+  if (nodeType === 'K2EditorialBuilder' || nodeType === 'MiniMaxH3ImageToVideo' || nodeType === 'EmptyMiniMaxH3LatentAV' || nodeType === 'TelaVideoRender' || nodeType === 'TelaImageRender') return 89;
   if (t.includes('负向') || t.includes('负面') || t.includes('反向') || t.includes('negative')) {
     return 85;
   }

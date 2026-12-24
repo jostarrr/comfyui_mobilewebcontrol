@@ -11,7 +11,7 @@
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" type="image/svg+xml" href="/icon.svg" />
   <link rel="apple-touch-icon" href="/icon.svg" />
-  <link rel="stylesheet" href="/style.css?v=21" />
+  <link rel="stylesheet" href="/style.css?v=22" />
 </head>
 <body>
   <!-- Auth Overlay -->
@@ -261,6 +261,20 @@
             <button class="btn btn-danger-soft" id="btn-interrupt-task">中断任务</button>
             <button class="btn btn-outline" id="btn-clear-queue">清空队列</button>
           </div>
+        </div>
+
+        <div class="surface-card">
+          <div class="card-title">Tela 极速推理引擎 (MiniMax-H3)</div>
+          <div id="control-tela-info" class="kv-list">
+            <div class="kv-row"><span>状态</span><span>检测中...</span></div>
+          </div>
+          <div class="btn-grid-2 mt-12">
+            <button class="btn btn-solid" id="btn-tela-launch">启动 Tela 引擎</button>
+            <button class="btn btn-outline" id="btn-tela-free">释放 Tela 显存</button>
+            <button class="btn btn-danger-soft" id="btn-tela-stop">停止 Tela 引擎</button>
+            <button class="btn btn-outline" id="btn-tela-refresh">刷新状态</button>
+          </div>
+          <p class="card-desc mt-8">使用 Tela 极速版工作流前请先启动引擎；切回 Krea2 画图时可点「释放显存」或「停止」。</p>
         </div>
 
         <div class="surface-card">
@@ -619,6 +633,6 @@
   <!-- Toast (bottom positioned, never covers header!) -->
   <div id="toast" class="toast hidden"></div>
 
-  <script src="/app.js?v=21"></script>
+  <script src="/app.js?v=22"></script>
 </body>
 </html>

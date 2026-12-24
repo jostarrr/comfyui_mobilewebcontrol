@@ -6,7 +6,7 @@ const express = require('express');
 const cookieParser = require('cookie-parser');
 const multer = require('multer');
 const { WebSocketServer } = require('ws');
-const { execFile, execFileSync } = require('child_process');
+const { execFile, execFileSync, spawn } = require('child_process');
 const { thumbWorker } = require('./thumbService');
 
 const RESAMPLE_SCRIPT = path.join(__dirname, 'resampleVideo.py');
@@ -1242,6 +1242,85 @@ app.post('/api/files/delete', (req, res) => {
 app.get('/api/gallery/local', (req, res) => {
   const limit = Math.min(parseInt(req.query.limit || '80', 10) || 80, 200);
   res.json({ items: listLocalOutputs(limit) });
+});
+
+// ========================
+// Tela Bare-Metal Engine Control Routes
+// ========================
+function getTelaConfig() {
+  const c = getConfig();
+  const base = String(c.telaUrl || 'http://127.0.0.1:8765').replace(/\/+$/, '');
+  const exe = String(c.telaExe || '');
+  const preset = String(c.telaPreset || 'my-h3');
+  return { base, exe, preset };
+}
+
+async function pingTelaHealth(base) {
+  try {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 1500);
+    const res = await fetch(`${base}/health`, { signal: ctl.signal });
+    clearTimeout(timer);
+    if (!res.ok) return { online: false };
+    let data = {};
+    try { data = await res.json(); } catch {}
+    return { online: true, data };
+  } catch {
+    return { online: false };
+  }
+}
+
+app.get('/api/tela/status', async (req, res) => {
+  const { base, exe, preset } = getTelaConfig();
+  const configured = Boolean(exe && fs.existsSync(exe));
+  const health = await pingTelaHealth(base);
+  res.json({ ok: true, configured, online: health.online, url: base, preset, health: health.data || null });
+});
+
+app.post('/api/tela/launch', async (req, res) => {
+  const { base, exe, preset } = getTelaConfig();
+  if (!exe || !fs.existsSync(exe)) {
+    return res.status(400).json({ error: '未在 config.json 中配置有效的 telaExe 路径' });
+  }
+  const already = await pingTelaHealth(base);
+  if (already.online) {
+    return res.json({ ok: true, alreadyRunning: true, url: base });
+  }
+  // Free ComfyUI VRAM first so 8GB GPU is ready for Tela
+  try { await comfy.freeMemory(true, true); } catch {}
+  try {
+    const u = new URL(base);
+    const listen = `${u.hostname}:${u.port || '8765'}`;
+    const extraEnv = getConfig().telaEnv || {};
+    const child = spawn(exe, ['serve', '--preset', preset, '--listen', listen], {
+      cwd: path.dirname(exe),
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+      env: { ...process.env, ...extraEnv }
+    });
+    child.unref();
+    res.json({ ok: true, pid: child.pid, url: base, preset });
+  } catch (err) {
+    res.status(500).json({ error: `启动 Tela 失败：${err.message}` });
+  }
+});
+
+app.post('/api/tela/free', async (req, res) => {
+  const { base } = getTelaConfig();
+  try {
+    const r = await fetch(`${base}/free`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    const txt = await r.text();
+    res.json({ ok: r.ok, status: r.status, body: txt });
+  } catch (err) {
+    res.status(503).json({ error: `Tela 未运行或无法连接：${err.message}` });
+  }
+});
+
+app.post('/api/tela/stop', (req, res) => {
+  execFile('taskkill', ['/IM', 'tela.exe', '/F'], { windowsHide: true }, () => {
+    res.json({ ok: true });
+  });
 });
 
 // ========================

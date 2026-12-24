@@ -142,8 +142,11 @@
     upscale_method: '缩放算法',
     scale_by: '放大倍数',
     scale: '缩放倍数',
-    // 视频 / MiniMax H3
+    // 视频 / MiniMax H3 / Tela
     length: '视频帧数 (24fps)',
+    frames: '视频帧数 (24fps)',
+    size: '画幅尺寸 (宽x高)',
+    audio: '音频模式',
     fps: '输出帧率 (fps)',
     bit_depth: '色深',
     color_space: '色彩空间',
@@ -231,6 +234,9 @@
     'normal': 'normal（标准）',
     'beta': 'beta（对比增强）',
     // Video format / misc
+    'generate': '自动生成同步音频（推荐）',
+    'forced': '强制保留参考音频',
+    'none': '静音（不生成音频）',
     'auto': '自动',
     'mp4': 'MP4（通用推荐）',
     'mkv': 'MKV',
@@ -602,6 +608,7 @@
     renderDrivesAndBookmarks();
     renderNetworkInfo();
     loadGitStatus();
+    loadTelaStatus();
   }
 
   async function refreshComfyStatus() {
@@ -754,6 +761,7 @@
 
   function getWorkflowTag(wf) {
     const n = wf.name || '';
+    if (n.includes('Tela')) return n.includes('图生视频') ? 'Tela 图生视频' : 'Tela 文生视频';
     if (n.includes('超分') && n.includes('补帧')) return '超分补帧';
     if (n.includes('图生视频')) return '图生视频';
     if (n.includes('文生视频')) return '文生视频';
@@ -2062,6 +2070,9 @@
       body.className = 'node-card-body';
 
       for (const param of node.params) {
+        if (node.classType === 'TelaVideoRender' && state.wfViewMode === 'quick' && !q) {
+          if (!['prompt', 'size', 'frames', 'seed', 'audio'].includes(param.name)) continue;
+        }
         if (node.classType === 'DenoResolutionSetup' && state.wfViewMode === 'quick' && !q) {
           const drMode = getParamValue(node.id, 'mode', wf.prompt?.[node.id]?.inputs?.mode || 'Keep Input Ratio');
           if (['divisible_by', 'interpolation', 'crop_x', 'crop_y', 'crop_zoom'].includes(param.name)) continue;
@@ -2213,7 +2224,9 @@
           }
         } else if (param.type === 'INT' || param.type === 'FLOAT') {
           const step = param.type === 'INT' ? (param.step || 1) : (param.step || 0.05);
-          const isH3Length = (node.classType === 'MiniMaxH3ImageToVideo' || node.classType === 'EmptyMiniMaxH3LatentAV') && param.name === 'length';
+          const isH3Length =
+            ((node.classType === 'MiniMaxH3ImageToVideo' || node.classType === 'EmptyMiniMaxH3LatentAV') && param.name === 'length') ||
+            (node.classType === 'TelaVideoRender' && param.name === 'frames');
           const isResMp = (node.classType === 'ResolutionSelector' || node.classType === 'DenoResolutionSetup') && param.name === 'megapixels';
           let extraHtml = '';
           if (isH3Length) {
@@ -2296,8 +2309,28 @@
             catch { showToast('JSON 格式有误'); }
           });
         } else {
-          field.innerHTML = `<span class="param-label">${escapeHtml(formatParamLabel(param.name, param.label))}</span><input type="text" value="${escapeHtml(val ?? '')}" />`;
+          const isTelaSize = (node.classType === 'TelaVideoRender' || node.classType === 'TelaImageRender') && param.name === 'size';
+          let sizeChipsHtml = '';
+          if (isTelaSize) {
+            const sizePresets = [
+              { label: '16:9 (832×480)', v: '832x480' },
+              { label: '9:16 (480×832)', v: '480x832' },
+              { label: '4:3 (736×544)', v: '736x544' },
+              { label: '3:4 (544×736)', v: '544x736' },
+              { label: '1:1 (640×640)', v: '640x640' }
+            ];
+            sizeChipsHtml = `<div class="quick-chips-row">${sizePresets.map((p) => `<button type="button" class="quick-chip-btn ${String(val) === p.v ? 'active' : ''}" data-str-preset="${p.v}">${p.label}</button>`).join('')}</div>`;
+          }
+          field.innerHTML = `<span class="param-label">${escapeHtml(formatParamLabel(param.name, param.label))}</span><input type="text" value="${escapeHtml(val ?? '')}" />${sizeChipsHtml}`;
           field.querySelector('input').addEventListener('input', (e) => setParamValue(node.id, param.name, e.target.value));
+          if (isTelaSize) {
+            field.querySelectorAll('[data-str-preset]').forEach((btn) => {
+              btn.addEventListener('click', () => {
+                setParamValue(node.id, param.name, btn.dataset.strPreset);
+                renderWorkflowNodes();
+              });
+            });
+          }
         }
         body.appendChild(field);
       }
@@ -3626,7 +3659,41 @@
     } catch {}
   }
 
-  $('#btn-refresh-control').addEventListener('click', () => { loadSystemInfo(); refreshComfyStatus(); syncJobsAfterReconnect(false); loadGitStatus(); });
+  async function loadTelaStatus() {
+    const el = $('#control-tela-info');
+    if (!el) return;
+    try {
+      const t = await api('/api/tela/status');
+      const statusHtml = t.online
+        ? '<span style="color:var(--green);font-weight:600;">● 运行中 (已就绪)</span>'
+        : '<span class="muted-text">○ 未启动</span>';
+      el.innerHTML = `
+        <div class="kv-row"><span>服务状态</span>${statusHtml}</div>
+        <div class="kv-row"><span>本地地址</span><code>${escapeHtml(t.url || 'http://127.0.0.1:8765')}</code></div>
+        <div class="kv-row"><span>当前预设</span><code>${escapeHtml(t.preset || 'my-h3')}</code></div>
+      `;
+    } catch {}
+  }
+
+  $('#btn-tela-launch')?.addEventListener('click', async () => {
+    try {
+      showToast('正在启动 Tela 引擎（并自动释放 ComfyUI 显存）...');
+      await api('/api/tela/launch', { method: 'POST', body: '{}' });
+      setTimeout(loadTelaStatus, 2500);
+      setTimeout(loadTelaStatus, 6000);
+    } catch (err) { showErrorModal(err.message); }
+  });
+  $('#btn-tela-free')?.addEventListener('click', async () => {
+    try { await api('/api/tela/free', { method: 'POST', body: '{}' }); showToast('已释放 Tela 显存'); loadTelaStatus(); }
+    catch (err) { showErrorModal(err.message); }
+  });
+  $('#btn-tela-stop')?.addEventListener('click', async () => {
+    try { await api('/api/tela/stop', { method: 'POST', body: '{}' }); showToast('已停止 Tela 引擎'); setTimeout(loadTelaStatus, 600); }
+    catch (err) { showErrorModal(err.message); }
+  });
+  $('#btn-tela-refresh')?.addEventListener('click', () => { loadTelaStatus(); showToast('已刷新 Tela 状态'); });
+
+  $('#btn-refresh-control').addEventListener('click', () => { loadSystemInfo(); refreshComfyStatus(); syncJobsAfterReconnect(false); loadGitStatus(); loadTelaStatus(); });
 
   async function triggerGitSync(forceRestart = false) {
     const logEl = $('#control-git-log');
