@@ -3659,28 +3659,37 @@
     } catch {}
   }
 
+  let telaPollTimer = null;
   async function loadTelaStatus() {
     const el = $('#control-tela-info');
     if (!el) return;
     try {
       const t = await api('/api/tela/status');
-      const statusHtml = t.online
+      const isReady = Boolean(t.online && (!t.health || t.health.ready !== false));
+      const isLoading = Boolean(t.online && t.health && t.health.ready === false);
+      const statusHtml = isReady
         ? '<span style="color:var(--green);font-weight:600;">● 运行中 (已就绪)</span>'
-        : '<span class="muted-text">○ 未启动</span>';
+        : isLoading
+          ? '<span style="color:#f59e0b;font-weight:600;">◐ 启动中 (正在加载模型权重...)</span>'
+          : '<span class="muted-text">○ 未启动</span>';
       el.innerHTML = `
         <div class="kv-row"><span>服务状态</span>${statusHtml}</div>
         <div class="kv-row"><span>本地地址</span><code>${escapeHtml(t.url || 'http://127.0.0.1:8765')}</code></div>
         <div class="kv-row"><span>当前预设</span><code>${escapeHtml(t.preset || 'my-h3')}</code></div>
       `;
+      if (isLoading && !telaPollTimer) {
+        telaPollTimer = setTimeout(() => { telaPollTimer = null; loadTelaStatus(); }, 2500);
+      }
     } catch {}
   }
 
   $('#btn-tela-launch')?.addEventListener('click', async () => {
     try {
-      showToast('正在启动 Tela 引擎（并自动释放 ComfyUI 显存）...');
+      showToast('正在启动 Tela 引擎（并自动释放 ComfyUI 显存，加载权重约 30 秒）...');
       await api('/api/tela/launch', { method: 'POST', body: '{}' });
-      setTimeout(loadTelaStatus, 2500);
-      setTimeout(loadTelaStatus, 6000);
+      setTimeout(loadTelaStatus, 2000);
+      setTimeout(loadTelaStatus, 5000);
+      setTimeout(loadTelaStatus, 10000);
     } catch (err) { showErrorModal(err.message); }
   });
   $('#btn-tela-free')?.addEventListener('click', async () => {

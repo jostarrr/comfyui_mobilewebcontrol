@@ -77,15 +77,18 @@ function createDefaultConfig() {
 }
 
 let cachedConfig = null;
+let cachedConfigMtimeMs = 0;
 
 function loadConfig() {
   ensureDir(PRESETS_DIR);
   if (!fs.existsSync(CONFIG_PATH)) {
     cachedConfig = createDefaultConfig();
+    try { cachedConfigMtimeMs = fs.statSync(CONFIG_PATH).mtimeMs; } catch { cachedConfigMtimeMs = 0; }
     return cachedConfig;
   }
   const raw = fs.readFileSync(CONFIG_PATH, 'utf8');
   cachedConfig = JSON.parse(raw);
+  try { cachedConfigMtimeMs = fs.statSync(CONFIG_PATH).mtimeMs; } catch { cachedConfigMtimeMs = 0; }
   return cachedConfig;
 }
 
@@ -93,12 +96,19 @@ function getConfig() {
   if (!cachedConfig) {
     return loadConfig();
   }
+  try {
+    const stat = fs.statSync(CONFIG_PATH);
+    if (stat.mtimeMs !== cachedConfigMtimeMs) {
+      return loadConfig();
+    }
+  } catch {}
   return cachedConfig;
 }
 
 function saveConfig(nextConfig) {
   cachedConfig = nextConfig;
   fs.writeFileSync(CONFIG_PATH, JSON.stringify(nextConfig, null, 2), 'utf8');
+  try { cachedConfigMtimeMs = fs.statSync(CONFIG_PATH).mtimeMs; } catch { cachedConfigMtimeMs = 0; }
   return cachedConfig;
 }
 
