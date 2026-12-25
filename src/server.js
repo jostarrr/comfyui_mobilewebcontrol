@@ -331,25 +331,109 @@ app.delete('/api/bookmarks', (req, res) => {
 });
 
 // ========================
+// Fast Non-Blocking Control Helpers
+// ========================
+function fastRace(promise, waitMs = 1500) {
+  let settled = false;
+  let timer = null;
+  const guarded = Promise.resolve(promise)
+    .then((value) => {
+      if (timer) clearTimeout(timer);
+      settled = true;
+      return { settled: true, ok: true, value };
+    })
+    .catch((err) => {
+      if (timer) clearTimeout(timer);
+      settled = true;
+      return { settled: true, ok: false, error: err };
+    });
+  const timeoutPromise = new Promise((resolve) => {
+    timer = setTimeout(() => {
+      if (!settled) resolve({ settled: false, ok: true, pending: true });
+    }, waitMs);
+  });
+  return Promise.race([guarded, timeoutPromise]);
+}
+
+function isProcessRunning(imageName) {
+  return new Promise((resolve) => {
+    execFile('tasklist', ['/FI', `IMAGENAME eq ${imageName}`, '/NH'], { windowsHide: true, timeout: 1500, encoding: 'utf8' }, (err, stdout) => {
+      if (err) return resolve(false);
+      resolve(String(stdout || '').toLowerCase().includes(imageName.toLowerCase()));
+    });
+  });
+}
+
+function killProcessByName(imageName) {
+  return new Promise((resolve) => {
+    execFile('taskkill', ['/IM', imageName, '/F'], { windowsHide: true, timeout: 3000 }, () => resolve());
+  });
+}
+
+function fetchWithTimeout(url, options = {}, timeoutMs = 5000) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), timeoutMs);
+  return fetch(url, { ...options, signal: ctl.signal }).finally(() => clearTimeout(timer));
+}
+
+async function ensureComfyOnlineFast() {
+  if (comfy.online) return true;
+  const st = await comfy.getSystemStats(800);
+  return Boolean(st && st.online);
+}
+
+// ========================
 // ComfyUI Control Routes
 // ========================
 app.get('/api/comfy/status', async (req, res) => {
-  const result = await comfy.getSystemStats();
+  const result = await comfy.getSystemStats(1500);
   res.json(result);
 });
 
-app.post('/api/comfy/launch', (req, res) => {
+app.post('/api/comfy/launch', async (req, res) => {
   try {
+    const forceRestart = Boolean(req.body && req.body.forceRestart);
+    const alreadyOnline = await ensureComfyOnlineFast();
+    if (alreadyOnline && !forceRestart) {
+      return res.json({ ok: true, alreadyRunning: true });
+    }
+
+    // Free idle Tela VRAM asynchronously in background so ComfyUI launch responds immediately
+    const { base: telaBase } = getTelaConfig();
+    pingTelaHealth(telaBase, 700)
+      .then((h) => {
+        if (h.online && h.data && h.data.vram_loaded !== false && !(h.data.jobs_in_progress > 0)) {
+          return fetchWithTimeout(`${telaBase}/free`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }, 5000).catch(() => {});
+        }
+      })
+      .catch(() => {});
+
+    const exePath = getConfig().comfyDesktopExe || '';
+    const exeName = exePath ? path.basename(exePath) : 'Comfy Desktop.exe';
+    const desktopRunning = await isProcessRunning(exeName);
+
+    if (desktopRunning && !forceRestart) {
+      return res.json({ ok: true, desktopAlreadyOpen: true, exePath });
+    }
+
+    if (desktopRunning && forceRestart) {
+      await killProcessByName(exeName);
+      await new Promise((r) => setTimeout(r, 400));
+    }
+
     const info = comfy.launchComfyDesktop();
-    res.json({ ok: true, ...info });
+    res.json({ ok: true, restarted: Boolean(desktopRunning && forceRestart), ...info });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
 app.get('/api/comfy/queue', async (req, res) => {
+  if (!comfy.online) {
+    return res.status(503).json({ error: 'ComfyUI 未运行或无法连接' });
+  }
   try {
-    const queue = await comfy.getQueue();
+    const queue = await comfy.getQueue(2500);
     res.json(queue);
   } catch (err) {
     res.status(503).json({ error: 'ComfyUI 未运行或无法连接', details: err.message });
@@ -358,8 +442,17 @@ app.get('/api/comfy/queue', async (req, res) => {
 
 app.post('/api/comfy/interrupt', async (req, res) => {
   try {
-    await comfy.interrupt();
-    res.json({ ok: true });
+    if (!(await ensureComfyOnlineFast())) {
+      return res.status(503).json({ error: 'ComfyUI 当前未运行' });
+    }
+    const bg = comfy.interrupt(12000).then(() => {
+      comfy.getSystemStats(1200).then(() => broadcast({ type: 'comfy_status', state: comfy.liveState })).catch(() => {});
+    });
+    const outcome = await fastRace(bg, 1500);
+    if (!outcome.ok) {
+      return res.status(500).json({ error: outcome.error?.message || '中断请求失败' });
+    }
+    res.json({ ok: true, pending: Boolean(outcome.pending) });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -367,9 +460,16 @@ app.post('/api/comfy/interrupt', async (req, res) => {
 
 app.post('/api/comfy/queue/clear', async (req, res) => {
   try {
+    if (!(await ensureComfyOnlineFast())) {
+      return res.status(503).json({ error: 'ComfyUI 当前未运行' });
+    }
     const { deleteIds } = req.body || {};
-    await comfy.clearQueue(Array.isArray(deleteIds) ? deleteIds : null);
-    res.json({ ok: true });
+    const bg = comfy.clearQueue(Array.isArray(deleteIds) ? deleteIds : null, 10000);
+    const outcome = await fastRace(bg, 1500);
+    if (!outcome.ok) {
+      return res.status(500).json({ error: outcome.error?.message || '清空队列失败' });
+    }
+    res.json({ ok: true, pending: Boolean(outcome.pending) });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -377,9 +477,18 @@ app.post('/api/comfy/queue/clear', async (req, res) => {
 
 app.post('/api/comfy/free', async (req, res) => {
   try {
+    if (!(await ensureComfyOnlineFast())) {
+      return res.status(503).json({ error: 'ComfyUI 当前未运行，无需释放显存' });
+    }
     const { unloadModels = true } = req.body || {};
-    await comfy.freeMemory(Boolean(unloadModels));
-    res.json({ ok: true });
+    const bg = comfy.freeMemory(Boolean(unloadModels), 15000).then(() => {
+      comfy.getSystemStats(1200).then(() => broadcast({ type: 'comfy_status', state: comfy.liveState })).catch(() => {});
+    });
+    const outcome = await fastRace(bg, 1500);
+    if (!outcome.ok) {
+      return res.status(500).json({ error: outcome.error?.message || '释放显存/内存失败' });
+    }
+    res.json({ ok: true, pending: Boolean(outcome.pending) });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -489,7 +598,27 @@ app.get('/api/workflows', (req, res) => {
   scanDir(current.workflowsDir, 'comfy');
 
   list.sort((a, b) => b.mtimeMs - a.mtimeMs);
-  res.json({ workflows: list, workflowsDir: current.workflowsDir });
+  res.json({
+    workflows: list,
+    workflowsDir: current.workflowsDir,
+    objectInfoVersion: comfy.objectInfoVersion,
+    objectInfoSource: comfy.objectInfoSource
+  });
+});
+
+app.post('/api/comfy/refresh-object-info', async (req, res) => {
+  try {
+    const oi = await comfy.getObjectInfo(true);
+    parsedWorkflowCache.clear();
+    res.json({
+      ok: true,
+      version: comfy.objectInfoVersion,
+      source: comfy.objectInfoSource,
+      nodeCount: Object.keys(oi || {}).length
+    });
+  } catch (err) {
+    res.status(503).json({ error: err.message });
+  }
 });
 
 const parsedWorkflowCache = new Map(); // path -> { sig, payload }
@@ -502,13 +631,16 @@ app.post('/api/workflows/load', async (req, res) => {
     let resolvedPath = null;
     let fileStat = null;
 
+    const objectInfo = await comfy.getObjectInfo();
+    const oiSig = `oi${comfy.objectInfoVersion}|${comfy.objectInfoSource}`;
+
     if (filePath) {
       resolvedPath = normalizeWinPath(filePath);
       if (!fs.existsSync(resolvedPath)) {
         return res.status(404).json({ error: `找不到工作流文件：${resolvedPath}` });
       }
       fileStat = fs.statSync(resolvedPath);
-      const cacheKey = `${fileStat.mtimeMs}|${fileStat.size}`;
+      const cacheKey = `${fileStat.mtimeMs}|${fileStat.size}|${oiSig}`;
       const cached = parsedWorkflowCache.get(resolvedPath);
       if (cached && cached.sig === cacheKey && !req.body.force) {
         return res.json(cached.payload);
@@ -521,8 +653,6 @@ app.post('/api/workflows/load', async (req, res) => {
       return res.status(400).json({ error: '无效的 JSON 内容' });
     }
 
-    const objectInfo = await comfy.getObjectInfo();
-
     // If this is our saved mobile preset wrapper
     if (parsedJson.__mobileHubPreset && parsedJson.prompt) {
       const result = parseWorkflow(parsedJson.prompt, objectInfo);
@@ -531,10 +661,12 @@ app.post('/api/workflows/load', async (req, res) => {
         path: resolvedPath,
         isPreset: true,
         mtimeMs: fileStat ? fileStat.mtimeMs : Date.now(),
+        objectInfoVersion: comfy.objectInfoVersion,
+        objectInfoSource: comfy.objectInfoSource,
         ...result
       };
       if (resolvedPath && fileStat) {
-        parsedWorkflowCache.set(resolvedPath, { sig: `${fileStat.mtimeMs}|${fileStat.size}`, payload });
+        parsedWorkflowCache.set(resolvedPath, { sig: `${fileStat.mtimeMs}|${fileStat.size}|${oiSig}`, payload });
       }
       return res.json(payload);
     }
@@ -545,10 +677,12 @@ app.post('/api/workflows/load', async (req, res) => {
       path: resolvedPath,
       isPreset: false,
       mtimeMs: fileStat ? fileStat.mtimeMs : Date.now(),
+      objectInfoVersion: comfy.objectInfoVersion,
+      objectInfoSource: comfy.objectInfoSource,
       ...result
     };
     if (resolvedPath && fileStat) {
-      parsedWorkflowCache.set(resolvedPath, { sig: `${fileStat.mtimeMs}|${fileStat.size}`, payload });
+      parsedWorkflowCache.set(resolvedPath, { sig: `${fileStat.mtimeMs}|${fileStat.size}|${oiSig}`, payload });
     }
     res.json(payload);
   } catch (err) {
@@ -1255,25 +1389,30 @@ function getTelaConfig() {
   return { base, exe, preset };
 }
 
-async function pingTelaHealth(base) {
-  try {
-    const ctl = new AbortController();
-    const timer = setTimeout(() => ctl.abort(), 1500);
-    const res = await fetch(`${base}/health`, { signal: ctl.signal });
-    clearTimeout(timer);
-    if (!res.ok) return { online: false };
-    let data = {};
-    try { data = await res.json(); } catch {}
-    return { online: true, data };
-  } catch {
-    return { online: false };
-  }
+let telaHealthInFlight = null;
+
+async function pingTelaHealth(base, timeoutMs = 900) {
+  if (telaHealthInFlight) return telaHealthInFlight;
+  telaHealthInFlight = (async () => {
+    try {
+      const res = await fetchWithTimeout(`${base}/health`, {}, timeoutMs);
+      if (!res.ok) return { online: false };
+      let data = {};
+      try { data = await res.json(); } catch {}
+      return { online: true, data };
+    } catch {
+      return { online: false };
+    } finally {
+      telaHealthInFlight = null;
+    }
+  })();
+  return telaHealthInFlight;
 }
 
 app.get('/api/tela/status', async (req, res) => {
   const { base, exe, preset } = getTelaConfig();
   const configured = Boolean(exe && fs.existsSync(exe));
-  const health = await pingTelaHealth(base);
+  const health = await pingTelaHealth(base, 900);
   res.json({ ok: true, configured, online: health.online, url: base, preset, health: health.data || null });
 });
 
@@ -1282,12 +1421,14 @@ app.post('/api/tela/launch', async (req, res) => {
   if (!exe || !fs.existsSync(exe)) {
     return res.status(400).json({ error: '未在 config.json 中配置有效的 telaExe 路径' });
   }
-  const already = await pingTelaHealth(base);
+  const already = await pingTelaHealth(base, 900);
   if (already.online) {
     return res.json({ ok: true, alreadyRunning: true, url: base });
   }
-  // Free ComfyUI VRAM first so 8GB GPU is ready for Tela
-  try { await comfy.freeMemory(true, true); } catch {}
+  // Free ComfyUI VRAM only if online, and cap wait at 700ms so launch never stalls!
+  if (comfy.online) {
+    await fastRace(comfy.freeMemory(true, 10000), 700);
+  }
   try {
     const u = new URL(base);
     const listen = `${u.hostname}:${u.port || '8765'}`;
@@ -1308,19 +1449,369 @@ app.post('/api/tela/launch', async (req, res) => {
 
 app.post('/api/tela/free', async (req, res) => {
   const { base } = getTelaConfig();
-  try {
-    const r = await fetch(`${base}/free`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  const health = await pingTelaHealth(base, 900);
+  if (!health.online) {
+    return res.status(503).json({ error: 'Tela 引擎未运行' });
+  }
+  if (health.data && health.data.jobs_in_progress > 0) {
+    return res.status(409).json({ error: 'Tela 正在渲染视频，请等待完成或先停止/取消后再释放显存' });
+  }
+  const bg = fetchWithTimeout(`${base}/free`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}'
+  }, 12000).then(async (r) => {
     const txt = await r.text();
-    res.json({ ok: r.ok, status: r.status, body: txt });
+    if (!r.ok) throw new Error(txt || `HTTP ${r.status}`);
+    return { status: r.status, body: txt };
+  });
+  const outcome = await fastRace(bg, 1500);
+  if (!outcome.ok) {
+    return res.status(503).json({ error: `释放 Tela 显存失败：${outcome.error?.message || '未知错误'}` });
+  }
+  res.json({ ok: true, pending: Boolean(outcome.pending) });
+});
+
+app.post('/api/tela/stop', async (req, res) => {
+  await killProcessByName('tela.exe');
+  // Also mark any in-flight Tela jobs as cancelled
+  let changed = false;
+  for (const j of telaJobs) {
+    if (j.status === 'queued' || j.status === 'in_progress') {
+      j.status = 'cancelled';
+      j.error = 'Tela 引擎已停止';
+      j.finishedAt = Date.now();
+      changed = true;
+    }
+  }
+  if (changed) {
+    persistTelaJobs();
+    broadcast({ type: 'tela_jobs_refresh' });
+  }
+  res.json({ ok: true });
+});
+
+// ========================
+// Standalone Tela Direct Render Jobs (No ComfyUI Required!)
+// ========================
+const TELA_JOBS_FILE = path.join(PROJECT_ROOT, 'data', 'tela_jobs.json');
+let telaJobs = [];
+try {
+  if (fs.existsSync(TELA_JOBS_FILE)) {
+    telaJobs = JSON.parse(fs.readFileSync(TELA_JOBS_FILE, 'utf8'));
+    if (!Array.isArray(telaJobs)) telaJobs = [];
+  }
+} catch { telaJobs = []; }
+
+const activeTelaPollers = new Set();
+
+function persistTelaJobs() {
+  try {
+    telaJobs = telaJobs.slice(0, 30);
+    fs.writeFileSync(TELA_JOBS_FILE, JSON.stringify(telaJobs, null, 2), 'utf8');
+  } catch {}
+}
+
+function getTelaOutputDir() {
+  const c = getConfig();
+  const envOut = c.telaEnv && c.telaEnv.TELA_OUTPUT_DIR;
+  if (envOut) return envOut;
+  if (c.comfyOutputDir) return path.join(c.comfyOutputDir, 'video', 'Tela');
+  return path.join(PROJECT_ROOT, 'data', 'tela-output');
+}
+
+function resolveTelaInputImage({ localPath, comfyName }) {
+  if (localPath) {
+    const resolved = normalizeWinPath(String(localPath));
+    if (resolved && fs.existsSync(resolved)) return resolved;
+  }
+  if (comfyName) {
+    const inputDir = getConfig().comfyInputDir;
+    if (inputDir) {
+      const candidate = path.join(inputDir, String(comfyName));
+      if (fs.existsSync(candidate)) return candidate;
+    }
+  }
+  return null;
+}
+
+function getImageDimensions(filePath) {
+  return new Promise((resolve) => {
+    const py = getConfig().comfyPythonExe;
+    if (!py || !fs.existsSync(py)) return resolve(null);
+    const code = 'import sys,json; from PIL import Image; im=Image.open(sys.argv[1]); print(json.dumps({"width":im.width,"height":im.height}))';
+    execFile(py, ['-c', code, filePath], { windowsHide: true, timeout: 10000 }, (err, stdout) => {
+      if (err) return resolve(null);
+      try { resolve(JSON.parse(String(stdout || '').trim())); } catch { resolve(null); }
+    });
+  });
+}
+
+function recommendH3Size(w, h) {
+  if (!w || !h) return '832x480';
+  const targetArea = 832 * 480; // ~0.4 MP, sweet spot for RTX 4060 8GB
+  const ratio = w / h;
+  let rh = Math.sqrt(targetArea / ratio);
+  let rw = rh * ratio;
+  rw = Math.max(256, Math.min(1280, Math.round(rw / 32) * 32));
+  rh = Math.max(256, Math.min(1280, Math.round(rh / 32) * 32));
+  return `${rw}x${rh}`;
+}
+
+function encodeImageToPngDataUri(filePath) {
+  return new Promise((resolve, reject) => {
+    const ext = path.extname(filePath).toLowerCase();
+    if (ext === '.png') {
+      try {
+        const buf = fs.readFileSync(filePath);
+        return resolve('data:image/png;base64,' + buf.toString('base64'));
+      } catch (err) {
+        return reject(err);
+      }
+    }
+    const py = getConfig().comfyPythonExe;
+    if (py && fs.existsSync(py)) {
+      const code = 'import sys,io,base64; from PIL import Image,ImageOps; im=ImageOps.exif_transpose(Image.open(sys.argv[1])).convert("RGB"); b=io.BytesIO(); im.save(b,"PNG"); sys.stdout.write("data:image/png;base64,"+base64.b64encode(b.getvalue()).decode("ascii"))';
+      execFile(py, ['-c', code, filePath], { windowsHide: true, timeout: 20000, maxBuffer: 64 * 1024 * 1024 }, (err, stdout) => {
+        if (err || !stdout) return reject(err || new Error('图片转换 PNG 失败'));
+        resolve(String(stdout).trim());
+      });
+      return;
+    }
+    try {
+      const buf = fs.readFileSync(filePath);
+      const mime = ext === '.webp' ? 'image/webp' : 'image/jpeg';
+      resolve(`data:${mime};base64,` + buf.toString('base64'));
+    } catch (err) {
+      reject(err);
+    }
+  });
+}
+
+function buildUniqueTelaOutputPath(mode, seed) {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  const hh = String(now.getHours()).padStart(2, '0');
+  const mm = String(now.getMinutes()).padStart(2, '0');
+  const ss = String(now.getSeconds()).padStart(2, '0');
+  const dayDir = path.join(getTelaOutputDir(), `${y}-${m}-${d}`);
+  if (!fs.existsSync(dayDir)) fs.mkdirSync(dayDir, { recursive: true });
+  const tag = mode === 'i2v' ? 'Tela_I2V' : 'Tela_T2V';
+  const baseName = `${tag}_${hh}${mm}${ss}_s${seed}.mp4`;
+  return getUniqueFilePath(dayDir, baseName, false);
+}
+
+async function pollTelaJob(job) {
+  if (!job || !job.telaId || activeTelaPollers.has(job.id)) return;
+  activeTelaPollers.add(job.id);
+  const { base } = getTelaConfig();
+  try {
+    while (job.status === 'queued' || job.status === 'in_progress') {
+      await new Promise((r) => setTimeout(r, 1200));
+      if (job.status === 'cancelled') break;
+      let st;
+      try {
+        const res = await fetch(`${base}/v1/videos/${job.telaId}`);
+        if (!res.ok) {
+          if (res.status === 404) {
+            job.status = 'failed';
+            job.error = 'Tela 中已找不到该任务（引擎可能已重启）';
+            job.finishedAt = Date.now();
+            break;
+          }
+          continue;
+        }
+        st = await res.json();
+      } catch {
+        // Transient poll error; check if engine went away
+        const ping = await pingTelaHealth(base);
+        if (!ping.online) {
+          job.status = 'failed';
+          job.error = 'Tela 引擎已断开或停止';
+          job.finishedAt = Date.now();
+          break;
+        }
+        continue;
+      }
+
+      job.status = st.status || job.status;
+      job.progress = Number(st.progress || 0);
+      job.elapsedS = Number(st.elapsed_s || 0);
+      if (st.status === 'failed') {
+        job.error = (st.error && st.error.message) || 'Tela 生成失败';
+        job.finishedAt = Date.now();
+        persistTelaJobs();
+        broadcast({ type: 'tela_job_update', job });
+        try { await fetch(`${base}/v1/videos/${job.telaId}`, { method: 'DELETE' }); } catch {}
+        break;
+      }
+
+      if (st.status === 'completed') {
+        const dl = await fetch(`${base}/v1/videos/${job.telaId}/content`);
+        if (!dl.ok) {
+          throw new Error(`下载 Tela 成片失败 (HTTP ${dl.status})`);
+        }
+        const buf = Buffer.from(await dl.arrayBuffer());
+        const outPath = buildUniqueTelaOutputPath(job.mode, job.seed);
+        fs.writeFileSync(outPath, buf);
+        job.outputPath = outPath;
+        job.filename = path.basename(outPath);
+        job.fileSize = buf.length;
+        job.progress = 100;
+        job.finishedAt = Date.now();
+        persistTelaJobs();
+        // Clean up temporary MP4 in Tela to save disk/memory
+        try { await fetch(`${base}/v1/videos/${job.telaId}`, { method: 'DELETE' }); } catch {}
+        try { thumbWorker.prewarmFile(outPath); } catch {}
+        // Sync into recentJobs so Gallery & completion notifications pick it up seamlessly
+        recentJobs.unshift({
+          promptId: job.id,
+          workflowName: job.mode === 'i2v' ? 'Tela-图生视频' : 'Tela-文生视频',
+          status: 'completed',
+          createdAt: job.createdAt,
+          finishedAt: job.finishedAt,
+          outputs: [{ filename: job.filename, subfolder: '', type: 'output', localPath: outPath, kind: 'video' }]
+        });
+        persistJobs();
+        broadcast({ type: 'tela_job_done', job });
+        broadcast({ type: 'execution_done', promptId: job.id });
+        break;
+      }
+
+      persistTelaJobs();
+      broadcast({ type: 'tela_job_update', job });
+    }
   } catch (err) {
-    res.status(503).json({ error: `Tela 未运行或无法连接：${err.message}` });
+    job.status = 'failed';
+    job.error = err.message || '未知错误';
+    job.finishedAt = Date.now();
+    persistTelaJobs();
+    broadcast({ type: 'tela_job_update', job });
+  } finally {
+    activeTelaPollers.delete(job.id);
+  }
+}
+
+app.get('/api/tela/image-size', async (req, res) => {
+  const filePath = resolveTelaInputImage({
+    localPath: req.query.path ? String(req.query.path) : '',
+    comfyName: req.query.comfyName ? String(req.query.comfyName) : ''
+  });
+  if (!filePath) return res.status(404).json({ error: '图片不存在' });
+  const dims = await getImageDimensions(filePath);
+  if (!dims) return res.json({ ok: false, path: filePath });
+  res.json({
+    ok: true,
+    path: filePath,
+    width: dims.width,
+    height: dims.height,
+    recommendedSize: recommendH3Size(dims.width, dims.height)
+  });
+});
+
+app.get('/api/tela/jobs', (req, res) => {
+  res.json({ ok: true, jobs: telaJobs });
+});
+
+app.post('/api/tela/render', async (req, res) => {
+  const { base } = getTelaConfig();
+  const health = await pingTelaHealth(base);
+  if (!health.online) {
+    return res.status(503).json({ error: 'Tela 引擎尚未启动，请先点击上方「启动 Tela 引擎」' });
+  }
+  if (health.data && health.data.ready === false) {
+    return res.status(503).json({ error: 'Tela 正在加载模型权重，请稍等约 20~30 秒显示「已就绪」后再点运行' });
+  }
+
+  try {
+    const body = req.body || {};
+    const mode = body.mode === 'i2v' ? 'i2v' : 't2v';
+    const prompt = String(body.prompt || '').trim();
+    if (!prompt) {
+      return res.status(400).json({ error: '请先输入视频提示词' });
+    }
+    const promptNeg = String(body.promptNeg || '').trim();
+    const size = /^\d+x\d+$/i.test(String(body.size || '').trim()) ? String(body.size).trim().toLowerCase() : '832x480';
+    const frames = Math.max(17, Math.min(241, parseInt(body.frames, 10) || 73));
+    const seed = body.seed === -1 || body.seed === undefined || body.seed === null || body.seed === ''
+      ? Math.floor(Math.random() * 2147483647)
+      : Math.max(0, parseInt(body.seed, 10) || 0);
+    const audio = (body.audio === 'off' || body.audio === 'none') ? 'none' : 'generate';
+
+    const payload = { prompt, size, frames, seed, audio };
+    if (promptNeg) payload.prompt_neg = promptNeg;
+
+    let imageLabel = '';
+    if (mode === 'i2v') {
+      const imgPath = resolveTelaInputImage({ localPath: body.imagePath, comfyName: body.comfyName });
+      if (!imgPath) {
+        return res.status(400).json({ error: '图生视频模式请先选择或上传一张首帧图片' });
+      }
+      payload['first-frame'] = await encodeImageToPngDataUri(imgPath);
+      imageLabel = path.basename(imgPath);
+    }
+
+    const r = await fetch(`${base}/v1/videos`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const text = await r.text();
+    let remote = {};
+    try { remote = JSON.parse(text); } catch {}
+    if (!r.ok) {
+      const msg = (remote.error && remote.error.message) || text || `HTTP ${r.status}`;
+      return res.status(r.status >= 400 && r.status < 600 ? r.status : 500).json({ error: `Tela 拒收任务：${msg}` });
+    }
+
+    const job = {
+      id: `tela_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      telaId: remote.id,
+      mode,
+      prompt,
+      promptNeg,
+      size,
+      frames,
+      seed,
+      audio,
+      imageName: imageLabel,
+      status: remote.status || 'queued',
+      progress: Number(remote.progress || 0),
+      elapsedS: 0,
+      error: null,
+      createdAt: Date.now(),
+      finishedAt: null,
+      outputPath: null,
+      filename: null,
+      fileSize: 0
+    };
+    telaJobs.unshift(job);
+    persistTelaJobs();
+    broadcast({ type: 'tela_job_update', job });
+    pollTelaJob(job);
+
+    res.json({ ok: true, job });
+  } catch (err) {
+    res.status(500).json({ error: err.message || '提交 Tela 任务失败' });
   }
 });
 
-app.post('/api/tela/stop', (req, res) => {
-  execFile('taskkill', ['/IM', 'tela.exe', '/F'], { windowsHide: true }, () => {
-    res.json({ ok: true });
-  });
+app.post('/api/tela/jobs/:id/cancel', (req, res) => {
+  const { base } = getTelaConfig();
+  const job = telaJobs.find((j) => j.id === req.params.id);
+  if (!job) return res.status(404).json({ error: '任务不存在' });
+  job.status = 'cancelled';
+  job.error = '已手动取消';
+  job.finishedAt = Date.now();
+  persistTelaJobs();
+  broadcast({ type: 'tela_job_update', job });
+  // Fire DELETE asynchronously with short timeout so cancel responds instantly
+  if (job.telaId) {
+    fetchWithTimeout(`${base}/v1/videos/${job.telaId}`, { method: 'DELETE' }, 2000).catch(() => {});
+  }
+  res.json({ ok: true, job });
 });
 
 // ========================

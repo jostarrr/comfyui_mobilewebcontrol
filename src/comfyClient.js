@@ -35,6 +35,9 @@ class ComfyClient {
     this.online = false;
     this.objectInfoCache = null;
     this.objectInfoFetchedAt = 0;
+    this.objectInfoVersion = 0;
+    this.objectInfoSource = 'empty';
+    this._objectInfoInFlight = null;
     this.liveState = {
       online: false,
       queueRemaining: 0,
@@ -50,6 +53,7 @@ class ComfyClient {
     this.nodeTitleMap = {};
     this.reconnectTimer = null;
     this.healthTimer = null;
+    this._statsInFlight = null;
   }
 
   getBaseUrl() {
@@ -85,6 +89,8 @@ class ComfyClient {
         this.liveState.online = true;
         this.liveState.lastError = null;
         this.broadcast({ type: 'comfy_status', state: this.liveState });
+        // Refresh /object_info in background as soon as ComfyUI connects so model lists never stay stale
+        this.getObjectInfo(true).catch(() => {});
       });
 
       ws.on('message', (data, isBinary) => {
@@ -221,51 +227,94 @@ class ComfyClient {
     }
   }
 
-  async getSystemStats() {
-    try {
-      const stats = await this.fetchJson('/system_stats', {}, 3500);
-      this.online = true;
-      this.liveState.online = true;
-      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-        this.connectWs();
+  async getSystemStats(timeoutMs = 1500) {
+    if (this._statsInFlight) return this._statsInFlight;
+    this._statsInFlight = (async () => {
+      try {
+        const stats = await this.fetchJson('/system_stats', {}, timeoutMs);
+        this.online = true;
+        this.liveState.online = true;
+        if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+          this.connectWs();
+        }
+        return { online: true, stats, liveState: this.liveState };
+      } catch {
+        this.online = false;
+        this.liveState.online = false;
+        return { online: false, stats: null, liveState: this.liveState };
+      } finally {
+        this._statsInFlight = null;
       }
-      return { online: true, stats, liveState: this.liveState };
-    } catch {
-      this.online = false;
-      this.liveState.online = false;
-      return { online: false, stats: null, liveState: this.liveState };
-    }
+    })();
+    return this._statsInFlight;
+  }
+
+  _saveObjectInfoToDisk(data) {
+    try {
+      const cfg = getConfig();
+      const target = cfg.objectInfoCachePath;
+      if (!target || !data || typeof data !== 'object' || Object.keys(data).length === 0) return;
+      const dir = path.dirname(target);
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+      const tmp = `${target}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(data), 'utf8');
+      fs.renameSync(tmp, target);
+    } catch {}
+  }
+
+  async _fetchLiveObjectInfo(timeoutMs = 12000) {
+    if (this._objectInfoInFlight) return this._objectInfoInFlight;
+    this._objectInfoInFlight = (async () => {
+      try {
+        const live = await this.fetchJson('/object_info', {}, timeoutMs);
+        if (live && typeof live === 'object' && Object.keys(live).length > 0) {
+          const prevSource = this.objectInfoSource;
+          this.objectInfoCache = live;
+          this.objectInfoFetchedAt = Date.now();
+          this.objectInfoSource = 'live';
+          this.objectInfoVersion += 1;
+          this._saveObjectInfoToDisk(live);
+          if (prevSource !== 'live' || this.objectInfoVersion > 1) {
+            this.broadcast({
+              type: 'object_info_updated',
+              version: this.objectInfoVersion,
+              source: 'live',
+              nodeCount: Object.keys(live).length
+            });
+          }
+          return live;
+        }
+        throw new Error('empty /object_info');
+      } finally {
+        this._objectInfoInFlight = null;
+      }
+    })();
+    return this._objectInfoInFlight;
   }
 
   async getObjectInfo(force = false) {
     const now = Date.now();
-    // Fresh cache for 5 minutes so workflow switching never stalls on 3.25MB /object_info!
-    if (!force && this.objectInfoCache && now - this.objectInfoFetchedAt < 300_000) {
+    // Fresh live cache for 5 minutes so workflow switching is 0ms!
+    if (!force && this.objectInfoSource === 'live' && this.objectInfoCache && now - this.objectInfoFetchedAt < 300_000) {
       return this.objectInfoCache;
     }
-    // Stale-while-revalidate: if we already have a cached copy, return it instantly and refresh in background!
-    if (!force && this.objectInfoCache) {
-      if (!this._objectInfoRefreshing) {
-        this._objectInfoRefreshing = true;
-        this.fetchJson('/object_info', {}, 10000)
-          .then((live) => {
-            this.objectInfoCache = live;
-            this.objectInfoFetchedAt = Date.now();
-          })
-          .catch(() => {})
-          .finally(() => { this._objectInfoRefreshing = false; });
-      }
+    // Stale-while-revalidate only when we already have a LIVE snapshot (never lock onto stale offline disk snapshot!)
+    if (!force && this.objectInfoSource === 'live' && this.objectInfoCache) {
+      this._fetchLiveObjectInfo(12000).catch(() => {});
       return this.objectInfoCache;
     }
     try {
-      const live = await this.fetchJson('/object_info', {}, 10000);
-      this.objectInfoCache = live;
-      this.objectInfoFetchedAt = now;
-      return live;
+      return await this._fetchLiveObjectInfo(force ? 15000 : 8000);
     } catch {
       if (this.objectInfoCache) return this.objectInfoCache;
       const cfg = getConfig();
-      return loadOfflineObjectInfo(cfg.objectInfoCachePath);
+      const offline = loadOfflineObjectInfo(cfg.objectInfoCachePath);
+      if (offline && Object.keys(offline).length > 0) {
+        this.objectInfoCache = offline;
+        this.objectInfoSource = 'disk';
+        this.objectInfoFetchedAt = now;
+      }
+      return offline || {};
     }
   }
 
@@ -294,15 +343,15 @@ class ComfyClient {
     );
   }
 
-  async getQueue() {
-    return await this.fetchJson('/queue', {}, 5000);
+  async getQueue(timeoutMs = 2500) {
+    return await this.fetchJson('/queue', {}, timeoutMs);
   }
 
-  async interrupt() {
-    return await this.fetchJson('/interrupt', { method: 'POST' }, 5000);
+  async interrupt(timeoutMs = 12000) {
+    return await this.fetchJson('/interrupt', { method: 'POST' }, timeoutMs);
   }
 
-  async clearQueue(deleteIds = null) {
+  async clearQueue(deleteIds = null, timeoutMs = 10000) {
     const body = deleteIds ? { delete: deleteIds } : { clear: true };
     return await this.fetchJson(
       '/queue',
@@ -311,11 +360,11 @@ class ComfyClient {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body)
       },
-      5000
+      timeoutMs
     );
   }
 
-  async freeMemory(unloadModels = true) {
+  async freeMemory(unloadModels = true, timeoutMs = 15000) {
     return await this.fetchJson(
       '/free',
       {
@@ -323,7 +372,7 @@ class ComfyClient {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ unload_models: unloadModels, free_memory: true })
       },
-      10000
+      timeoutMs
     );
   }
 

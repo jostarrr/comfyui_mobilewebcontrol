@@ -86,8 +86,16 @@
     maskImageObj: null,
     maskStrokesCanvas: null,
     workflowCache: new Map(), // path -> { sig, wf }
+    objectInfoVersion: 0,
     workflowLoadSeq: 0,
     pendingWorkflowPath: null,
+    selectedTelaWf: null,
+    telaStatus: null,
+    telaJobs: [],
+    telaDraft: {
+      t2v: { prompt: '', promptNeg: '', size: '832x480', frames: 73, seed: 42, audio: 'generate' },
+      i2v: { prompt: 'Cinematic natural motion continuing smoothly from the opening frame. Gentle breeze moves hair and clothing, soft light shifts across the scene, shallow depth of field, subtle camera push-in.\n\nAudio: calm ambient wind, gentle natural foley.\n\nNo text, subtitles, logos, or watermarks.', promptNeg: '', size: '832x480', frames: 73, seed: 42, audio: 'generate', imagePath: '', comfyName: '', imageWidth: 0, imageHeight: 0, recommendedSize: '' }
+    },
     k2Combos: [],
     loraMetaMap: {}
   };
@@ -248,7 +256,29 @@
     'Linear': '线性顺序',
     'None': '关闭',
     'Half Tile': '半块修复',
-    'Half Tile + Intersections': '半块+交界修复'
+    'Half Tile + Intersections': '半块+交界修复',
+    // RTX VSR resize_type & modes
+    'Scale': '按倍率放大（推荐）',
+    'Keep Ratio': '按总像素（保持原比例）',
+    'Manual': '手动指定宽 × 高',
+    'Preset Ratio': '预设比例 + 总像素',
+    'Same Size': '保持原尺寸（仅增强画质）',
+    'VSR Low': '超分 · 轻度 (VSR Low)',
+    'VSR Medium': '超分 · 中度 (VSR Medium)',
+    'VSR High': '超分 · 高清推荐 (VSR High)',
+    'VSR Ultra': '超分 · 极致 (VSR Ultra)',
+    'High Bitrate Low': '高码率增强 · 轻度',
+    'High Bitrate Medium': '高码率增强 · 中度',
+    'High Bitrate High': '高码率增强 · 高',
+    'High Bitrate Ultra': '高码率增强 · 极致',
+    'Denoise Low': '去噪 · 轻度',
+    'Denoise Medium': '去噪 · 中度',
+    'Denoise High': '去噪 · 高',
+    'Denoise Ultra': '去噪 · 极致',
+    'Deblur Low': '去模糊锐化 · 轻度',
+    'Deblur Medium': '去模糊锐化 · 中度',
+    'Deblur High': '去模糊锐化 · 高',
+    'Deblur Ultra': '去模糊锐化 · 极致'
   };
 
   function formatParamLabel(name, fallback) {
@@ -546,6 +576,40 @@
           showErrorModal(`执行出错\n节点: #${e.node_id || '?'} (${e.node_type || ''})\n\n${e.exception_message || '未知错误'}`);
           syncJobsAfterReconnect(false);
           updateLiveUI();
+        } else if (msg.type === 'tela_job_update') {
+          upsertTelaJob(msg.job);
+          if (state.selectedTelaWf) renderTelaJobsList();
+        } else if (msg.type === 'tela_job_done') {
+          upsertTelaJob(msg.job);
+          if (state.selectedTelaWf) renderTelaJobsList();
+          if (msg.job?.filename) {
+            fireCompletionNotification('Tela 视频完成', msg.job.filename);
+            showToast(`Tela 视频已保存：${msg.job.filename}`, 3500);
+          }
+          if (state.activeTab === 'gallery') loadGallery();
+        } else if (msg.type === 'tela_jobs_refresh') {
+          loadTelaJobs();
+        } else if (msg.type === 'object_info_updated') {
+          const nextVer = Number(msg.version || 0);
+          if (nextVer !== state.objectInfoVersion) {
+            state.objectInfoVersion = nextVer;
+            state.workflowCache.clear();
+            if (state.currentWorkflow?.path && !state.selectedTelaWf) {
+              const savedOv = { ...state.overrides };
+              const savedStages = new Set(state.enabledStageKeys);
+              api('/api/workflows/load', { method: 'POST', body: JSON.stringify({ path: state.currentWorkflow.path, force: true }) })
+                .then((wf) => {
+                  if (!state.selectedTelaWf && state.currentWorkflow?.path === wf.path) {
+                    setCurrentWorkflow(wf, true);
+                    state.overrides = savedOv;
+                    state.enabledStageKeys = savedStages;
+                    renderPipelineStages();
+                    renderWorkflowNodes();
+                  }
+                })
+                .catch(() => {});
+            }
+          }
         }
       } catch {}
     };
@@ -611,38 +675,46 @@
     loadTelaStatus();
   }
 
+  let comfyStatusInFlight = null;
   async function refreshComfyStatus() {
-    try {
-      const data = await api('/api/comfy/status');
-      state.liveState = { ...state.liveState, ...(data.liveState || {}), online: data.online };
-      updateLiveUI();
+    if (comfyStatusInFlight) return comfyStatusInFlight;
+    comfyStatusInFlight = (async () => {
+      try {
+        const data = await api('/api/comfy/status');
+        state.liveState = { ...state.liveState, ...(data.liveState || {}), online: data.online };
+        updateLiveUI();
 
-      const vramBadge = $('#vram-badge');
-      const hwBox = $('#control-hardware-info');
-      if (data.online && data.stats) {
-        const dev = data.stats.devices?.[0] || null;
-        const sys = data.stats.system || {};
-        if (dev?.vram_total) {
-          const pct = Math.round(((dev.vram_total - dev.vram_free) / dev.vram_total) * 100);
-          vramBadge.textContent = `VRAM ${pct}%`;
-          vramBadge.classList.remove('hidden');
+        const vramBadge = $('#vram-badge');
+        const hwBox = $('#control-hardware-info');
+        if (data.online && data.stats) {
+          const dev = data.stats.devices?.[0] || null;
+          const sys = data.stats.system || {};
+          if (dev?.vram_total) {
+            const pct = Math.round(((dev.vram_total - dev.vram_free) / dev.vram_total) * 100);
+            vramBadge.textContent = `VRAM ${pct}%`;
+            vramBadge.classList.remove('hidden');
+          }
+          hwBox.innerHTML = `
+            <div class="kv-row"><span>状态</span><span style="color:var(--green);font-weight:600">在线</span></div>
+            ${dev ? `<div class="kv-row"><span>GPU</span><span>${escapeHtml(dev.name || dev.type)}</span></div>` : ''}
+            ${dev?.vram_total ? `<div class="kv-row"><span>显存</span><span>${formatBytes(dev.vram_total - dev.vram_free)} / ${formatBytes(dev.vram_total)}</span></div>` : ''}
+            ${sys.ram_total ? `<div class="kv-row"><span>内存</span><span>${formatBytes(sys.ram_total - sys.ram_free)} / ${formatBytes(sys.ram_total)}</span></div>` : ''}
+            ${sys.pytorch_version ? `<div class="kv-row"><span>PyTorch</span><span>${escapeHtml(sys.pytorch_version)}</span></div>` : ''}
+          `;
+        } else {
+          vramBadge.classList.add('hidden');
+          hwBox.innerHTML = `
+            <div class="kv-row"><span>状态</span><span style="color:var(--red);font-weight:600">离线</span></div>
+            <div class="kv-row"><span>目标</span><code>${escapeHtml(state.systemInfo?.comfyUrl || 'http://127.0.0.1:8188')}</code></div>
+          `;
         }
-        hwBox.innerHTML = `
-          <div class="kv-row"><span>状态</span><span style="color:var(--green);font-weight:600">在线</span></div>
-          ${dev ? `<div class="kv-row"><span>GPU</span><span>${escapeHtml(dev.name || dev.type)}</span></div>` : ''}
-          ${dev?.vram_total ? `<div class="kv-row"><span>显存</span><span>${formatBytes(dev.vram_total - dev.vram_free)} / ${formatBytes(dev.vram_total)}</span></div>` : ''}
-          ${sys.ram_total ? `<div class="kv-row"><span>内存</span><span>${formatBytes(sys.ram_total - sys.ram_free)} / ${formatBytes(sys.ram_total)}</span></div>` : ''}
-          ${sys.pytorch_version ? `<div class="kv-row"><span>PyTorch</span><span>${escapeHtml(sys.pytorch_version)}</span></div>` : ''}
-        `;
-      } else {
-        vramBadge.classList.add('hidden');
-        hwBox.innerHTML = `
-          <div class="kv-row"><span>状态</span><span style="color:var(--red);font-weight:600">离线</span></div>
-          <div class="kv-row"><span>目标</span><code>${escapeHtml(state.systemInfo?.comfyUrl || 'http://127.0.0.1:8188')}</code></div>
-        `;
+        if (state.activeTab === 'control') refreshQueue();
+      } catch {}
+      finally {
+        comfyStatusInFlight = null;
       }
-      refreshQueue();
-    } catch {}
+    })();
+    return comfyStatusInFlight;
   }
 
   async function refreshQueue() {
@@ -716,12 +788,12 @@
     $$('.tab-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === tabName));
     updateFloatingRunBar();
     if (tabName === 'gallery') loadGallery();
-    if (tabName === 'control') refreshComfyStatus();
+    if (tabName === 'control') { refreshComfyStatus(); loadTelaStatus(); }
     if (tabName === 'files' && !state.dirItems.length && state.currentDir) loadDirectory(state.currentDir, false);
   }
 
   function updateFloatingRunBar() {
-    $('#floating-run-bar').classList.toggle('hidden', !(state.activeTab === 'run' && state.currentWorkflow));
+    $('#floating-run-bar').classList.toggle('hidden', !(state.activeTab === 'run' && (state.currentWorkflow || state.selectedTelaWf)));
   }
 
   $$('.tab-btn').forEach((btn) => btn.addEventListener('click', () => switchTab(btn.dataset.tab)));
@@ -732,9 +804,13 @@
   async function loadWorkflowList() {
     const data = await api('/api/workflows');
     state.workflows = data.workflows || [];
-    // Drop stale cached workflows whose mtimeMs/size changed on disk
+    if (typeof data.objectInfoVersion === 'number' && data.objectInfoVersion !== state.objectInfoVersion) {
+      state.objectInfoVersion = data.objectInfoVersion;
+      state.workflowCache.clear();
+    }
+    // Drop stale cached workflows whose mtimeMs/size/objectInfoVersion changed
     for (const wfMeta of state.workflows) {
-      const sig = `${wfMeta.mtimeMs}|${wfMeta.size}`;
+      const sig = `${wfMeta.mtimeMs}|${wfMeta.size}|oi${state.objectInfoVersion}`;
       const hit = state.workflowCache.get(wfMeta.path);
       if (hit && hit.sig !== sig) state.workflowCache.delete(wfMeta.path);
     }
@@ -753,7 +829,8 @@
         if (state.workflowCache.has(wfMeta.path)) return;
         try {
           const wf = await api('/api/workflows/load', { method: 'POST', body: JSON.stringify({ path: wfMeta.path }) });
-          state.workflowCache.set(wfMeta.path, { sig: `${wfMeta.mtimeMs}|${wfMeta.size}`, wf });
+          const oiVer = typeof wf.objectInfoVersion === 'number' ? wf.objectInfoVersion : state.objectInfoVersion;
+          state.workflowCache.set(wfMeta.path, { sig: `${wfMeta.mtimeMs}|${wfMeta.size}|oi${oiVer}`, wf });
         } catch {}
       }, 250 + idx * 180);
     });
@@ -772,14 +849,420 @@
     return '工作流';
   }
 
-  function renderWorkflowChips() {
-    const box = $('#workflow-chips');
-    if (!state.workflows.length) {
-      box.innerHTML = '<div class="muted-text" style="padding:10px;">未找到工作流，请点右上角导入或盘内选取</div>';
+  const TELA_VIRTUAL_WFS = [
+    { path: '__tela_i2v__', name: 'Tela-图生视频', mode: 'i2v', tag: 'Tela 独立' },
+    { path: '__tela_t2v__', name: 'Tela-文生视频', mode: 't2v', tag: 'Tela 独立' }
+  ];
+  const TELA_DRAFT_KEY = 'cmh_tela_draft_v1';
+
+  try {
+    const savedTela = JSON.parse(localStorage.getItem(TELA_DRAFT_KEY) || 'null');
+    if (savedTela && typeof savedTela === 'object') {
+      if (savedTela.t2v) {
+        if (savedTela.t2v.audio === 'off') savedTela.t2v.audio = 'none';
+        state.telaDraft.t2v = { ...state.telaDraft.t2v, ...savedTela.t2v };
+      }
+      if (savedTela.i2v) {
+        if (savedTela.i2v.audio === 'off') savedTela.i2v.audio = 'none';
+        state.telaDraft.i2v = { ...state.telaDraft.i2v, ...savedTela.i2v };
+      }
+    }
+  } catch {}
+
+  function saveTelaDraft() {
+    try { localStorage.setItem(TELA_DRAFT_KEY, JSON.stringify(state.telaDraft)); } catch {}
+  }
+
+  function upsertTelaJob(job) {
+    if (!job || !job.id) return;
+    const idx = state.telaJobs.findIndex((j) => j.id === job.id);
+    if (idx >= 0) state.telaJobs[idx] = job;
+    else state.telaJobs.unshift(job);
+    state.telaJobs = state.telaJobs.slice(0, 20);
+  }
+
+  async function loadTelaJobs() {
+    try {
+      const data = await api('/api/tela/jobs');
+      state.telaJobs = Array.isArray(data.jobs) ? data.jobs : [];
+      if (state.selectedTelaWf) renderTelaJobsList();
+    } catch {}
+  }
+
+  function renderTelaJobsList() {
+    const listEl = $('#tela-jobs-list');
+    if (!listEl) return;
+    const jobs = state.telaJobs || [];
+    if (!jobs.length) {
+      listEl.innerHTML = '<div class="muted-text" style="font-size:12px;">暂无 Tela 独立任务</div>';
       return;
     }
-    const activeTarget = state.pendingWorkflowPath || (state.currentWorkflow && state.currentWorkflow.path);
-    box.innerHTML = state.workflows
+    listEl.innerHTML = jobs.slice(0, 6).map((j) => {
+      const isRun = j.status === 'queued' || j.status === 'in_progress';
+      const isDone = j.status === 'completed';
+      const statusBadge = isDone
+        ? '<span style="color:var(--green);font-weight:600;">● 已完成</span>'
+        : isRun
+          ? `<span style="color:#a78bfa;font-weight:600;">◐ ${j.status === 'queued' ? '排队中' : `生成中 ${j.progress || 0}%`}</span>`
+          : j.status === 'cancelled'
+            ? '<span class="muted-text">已取消</span>'
+            : `<span style="color:#f87171;font-weight:600;">✕ 失败</span>`;
+      const meta = `${j.mode === 'i2v' ? '图生视频' : '文生视频'} · ${escapeHtml(j.size)} · ${j.frames}帧${j.elapsedS ? ` · ${j.elapsedS.toFixed(0)}s` : ''}`;
+      return `
+        <div class="tela-job-card">
+          <div class="tela-job-top">
+            <div>${statusBadge} <span class="muted-text" style="margin-left:6px;font-size:11px;">${meta}</span></div>
+            <span class="muted-text" style="font-size:10.5px;">s${j.seed}</span>
+          </div>
+          <div class="tela-job-prompt">${escapeHtml(j.prompt || '')}</div>
+          ${isRun ? `<div class="progress-track" style="margin-top:6px;"><div class="progress-fill" style="width:${Math.max(4, j.progress || 0)}%"></div></div>` : ''}
+          ${j.error ? `<div style="margin-top:5px;font-size:11px;color:#f87171;word-break:break-word;">${escapeHtml(j.error)}</div>` : ''}
+          <div class="tela-job-actions">
+            ${isRun ? `<button type="button" class="btn btn-danger-soft btn-xs" data-tela-cancel="${escapeHtml(j.id)}">取消任务</button>` : ''}
+            ${isDone && j.outputPath ? `
+              <button type="button" class="btn btn-solid btn-xs" data-tela-preview="${escapeHtml(j.outputPath)}" data-tela-name="${escapeHtml(j.filename || 'Tela.mp4')}">播放视频</button>
+              <button type="button" class="btn btn-outline btn-xs" data-tela-post="${escapeHtml(j.outputPath)}">送去超分/补帧</button>
+            ` : ''}
+          </div>
+        </div>
+      `;
+    }).join('');
+    listEl.querySelectorAll('[data-tela-cancel]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        try {
+          await api(`/api/tela/jobs/${encodeURIComponent(btn.dataset.telaCancel)}/cancel`, { method: 'POST', body: '{}' });
+          showToast('已取消 Tela 任务');
+          loadTelaJobs();
+        } catch (err) { showErrorModal(err.message); }
+      });
+    });
+    listEl.querySelectorAll('[data-tela-preview]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const p = btn.dataset.telaPreview;
+        openMediaPreview({
+          title: btn.dataset.telaName,
+          url: rawUrl(p, false),
+          downloadUrl: rawUrl(p, true),
+          posterSrc: thumbUrl(p, 420),
+          localPath: p,
+          category: 'video'
+        });
+      });
+    });
+    listEl.querySelectorAll('[data-tela-post]').forEach((btn) => {
+      btn.addEventListener('click', () => sendVideoPathToPostProcess(btn.dataset.telaPost));
+    });
+  }
+
+  async function sendVideoPathToPostProcess(localPath) {
+    try {
+      showToast('正在准备视频送入超分/补帧...');
+      const res = await api('/api/comfy/input/from-local', { method: 'POST', body: JSON.stringify({ localPath }) });
+      const targetWf = state.workflows.find((w) => w.name.includes('视频超分') || w.name.includes('补帧'));
+      if (targetWf) {
+        const wf = await api('/api/workflows/load', { method: 'POST', body: JSON.stringify({ path: targetWf.path }) });
+        closeModal('media-modal');
+        state.selectedTelaWf = null;
+        $('#tela-standalone-workspace')?.classList.add('hidden');
+        setCurrentWorkflow(wf, false);
+        renderWorkflowChips();
+        const loadNode = wf.nodesMeta.find((n) => n.classType === 'LoadVideo');
+        if (loadNode) setParamValue(loadNode.id, 'file', res.comfyName);
+        if (state.enabledStageKeys.size === 0) {
+          const keys = new Set((wf.pipelineStages || []).map((s) => s.key));
+          if (keys.has('rtx_vsr')) state.enabledStageKeys.add('rtx_vsr');
+          if (keys.has('rife_interp')) state.enabledStageKeys.add('rife_interp');
+          saveDraftToLocal();
+        }
+        renderPipelineStages();
+        renderWorkflowNodes();
+        switchTab('run');
+        showToast(`已送入 ${targetWf.name}（若 ComfyUI 未开请先启动桌面端）`);
+      } else {
+        showToast(`已复制 ${res.comfyName} 到 Input`);
+      }
+    } catch (err) { showErrorModal(err.message); }
+  }
+
+  function renderTelaWorkspaceStatus() {
+    const el = $('#tela-ws-status');
+    if (!el) return;
+    const t = state.telaStatus;
+    if (!t) {
+      el.innerHTML = '<span class="muted-text">检测中...</span>';
+      return;
+    }
+    const isReady = Boolean(t.online && (!t.health || t.health.ready !== false));
+    const isLoading = Boolean(t.online && t.health && t.health.ready === false);
+    if (isReady) {
+      el.innerHTML = `<span style="color:var(--green);font-weight:600;">● Tela 已就绪</span> <span class="muted-text" style="font-size:11px;">(显存空闲 ${t.health?.vram_free_mb || '?'} MB)</span>`;
+    } else if (isLoading) {
+      el.innerHTML = '<span style="color:#f59e0b;font-weight:600;">◐ 正在加载模型权重 (~30s)...</span>';
+    } else {
+      el.innerHTML = '<span class="muted-text">○ 未启动（可点右侧启动）</span>';
+    }
+  }
+
+  function openTelaStandalone(wfPath) {
+    state.selectedTelaWf = wfPath;
+    state.pendingWorkflowPath = null;
+    $('#workflow-workspace').classList.add('hidden');
+    $('#workflow-empty').classList.add('hidden');
+    $('#tela-standalone-workspace').classList.remove('hidden');
+    renderWorkflowChips();
+    renderTelaWorkspace();
+    updateFloatingRunBar();
+    loadTelaStatus();
+    loadTelaJobs();
+  }
+
+  async function inspectTelaImageDims(draft, localPath, comfyName) {
+    try {
+      const qs = localPath ? `path=${encodeURIComponent(localPath)}` : `comfyName=${encodeURIComponent(comfyName)}`;
+      const info = await api(`/api/tela/image-size?${qs}`);
+      if (info?.ok) {
+        draft.imageWidth = info.width;
+        draft.imageHeight = info.height;
+        draft.recommendedSize = info.recommendedSize;
+        if (info.recommendedSize) draft.size = info.recommendedSize;
+        saveTelaDraft();
+        if (state.selectedTelaWf === '__tela_i2v__') renderTelaWorkspace();
+      }
+    } catch {}
+  }
+
+  function renderTelaWorkspace() {
+    const box = $('#tela-standalone-workspace');
+    if (!box || !state.selectedTelaWf) return;
+    const isI2V = state.selectedTelaWf === '__tela_i2v__';
+    const mode = isI2V ? 'i2v' : 't2v';
+    const draft = state.telaDraft[mode];
+
+    const sizePresets = [
+      ...(isI2V && draft.recommendedSize ? [{ label: `匹配原图 (${draft.recommendedSize.replace('x', '×')})`, v: draft.recommendedSize }] : []),
+      { label: '16:9 横屏', v: '832x480' },
+      { label: '9:16 竖屏', v: '480x832' },
+      { label: '1:1 方形', v: '640x640' },
+      { label: '4:3 横屏', v: '736x544' },
+      { label: '3:4 竖屏', v: '544x736' }
+    ];
+    const uniqueSizes = [];
+    const seen = new Set();
+    for (const p of sizePresets) {
+      if (seen.has(p.v)) continue;
+      seen.add(p.v);
+      uniqueSizes.push(p);
+    }
+
+    const framePresets = [
+      { label: '2秒 (49帧)', v: 49 },
+      { label: '3秒 (73帧)', v: 73 },
+      { label: '4秒 (97帧)', v: 97 },
+      { label: '5秒 (121帧)', v: 121 }
+    ];
+
+    const previewImgUrl = isI2V && draft.imagePath ? thumbUrl(draft.imagePath, 240) : '';
+
+    box.innerHTML = `
+      <div class="wf-meta-bar">
+        <div class="wf-title-wrap">
+          <h3>${isI2V ? 'Tela-图生视频' : 'Tela-文生视频'}</h3>
+          <span class="pill-mini" style="background:rgba(16,185,129,0.16);color:#34d399;">省 ~3GB 内存</span>
+        </div>
+      </div>
+
+      <div class="surface-card">
+        <div class="tela-status-bar">
+          <div id="tela-ws-status" style="font-size:12.5px;">检测中...</div>
+          <div class="section-actions">
+            <button type="button" class="btn btn-solid btn-xs" id="btn-tela-ws-launch">启动引擎</button>
+            <button type="button" class="btn btn-danger-soft btn-xs" id="btn-tela-ws-stop">停止</button>
+          </div>
+        </div>
+        <div class="card-desc mt-8">直连 Tela C++20 引擎（端口 8765），<strong>无需打开 ComfyUI</strong>。出片自动存入画廊，满意再送去超分/补帧。</div>
+      </div>
+
+      ${isI2V ? `
+      <div class="surface-card">
+        <div class="card-title" style="margin-bottom:8px;">首帧图片</div>
+        ${draft.imagePath ? `
+          <div class="tela-preview-box">
+            <img class="tela-preview-thumb" src="${escapeHtml(previewImgUrl)}" alt="首帧预览" />
+            <div class="tela-preview-meta">
+              <div class="tela-preview-name">${escapeHtml(draft.comfyName || draft.imagePath.split(/[\\/]/).pop() || '')}</div>
+              <div>${draft.imageWidth ? `原图 ${draft.imageWidth}×${draft.imageHeight}` : '已选图片'}${draft.recommendedSize ? ` · 已自动匹配 ${draft.recommendedSize.replace('x', '×')}` : ''}</div>
+            </div>
+          </div>
+        ` : `<div class="muted-text" style="font-size:12px;margin-bottom:8px;">尚未选择首帧图片</div>`}
+        <div class="btn-grid-2">
+          <label class="btn btn-solid btn-sm upload-trigger" style="text-align:center;">
+            手机上传
+            <input type="file" id="tela-img-upload" accept="image/*" hidden />
+          </label>
+          <button type="button" class="btn btn-outline btn-sm" id="btn-tela-img-pc">电脑盘选</button>
+        </div>
+      </div>
+      ` : ''}
+
+      <div class="surface-card">
+        <div class="param-label-row" style="margin-bottom:6px;">
+          <span class="card-title" style="margin:0;">视频提示词（画面 / 运镜 / 音效）</span>
+          <button type="button" class="btn-tiny btn-ghost btn-clear-ta" id="btn-tela-clear-prompt">清空</button>
+        </div>
+        <textarea id="tela-prompt-input" rows="5" placeholder="描述画面动作、镜头运动、光影和声音氛围...">${escapeHtml(draft.prompt || '')}</textarea>
+        <div style="margin-top:10px;">
+          <div class="param-label-row" style="margin-bottom:4px;">
+            <label class="param-label" for="tela-neg-input">负面提示词（可选）</label>
+            <button type="button" class="btn-tiny btn-ghost btn-clear-ta" id="btn-tela-clear-neg">清空</button>
+          </div>
+          <input type="text" id="tela-neg-input" value="${escapeHtml(draft.promptNeg || '')}" placeholder="例如：blurry, text, watermark" />
+        </div>
+      </div>
+
+      <div class="surface-card">
+        <div class="card-title">画面尺寸与比例</div>
+        <div class="tela-chip-row">
+          ${uniqueSizes.map((p) => `<button type="button" class="tela-chip ${draft.size === p.v ? 'active' : ''}" data-tela-size="${p.v}">${escapeHtml(p.label)} (${p.v.replace('x', '×')})</button>`).join('')}
+        </div>
+        <div style="margin-top:8px;">
+          <input type="text" id="tela-size-input" value="${escapeHtml(draft.size)}" placeholder="宽x高，例如 832x480" />
+        </div>
+
+        <div class="card-title" style="margin-top:12px;">视频时长（24fps 帧数）</div>
+        <div class="tela-chip-row">
+          ${framePresets.map((p) => `<button type="button" class="tela-chip ${Number(draft.frames) === p.v ? 'active' : ''}" data-tela-frames="${p.v}">${escapeHtml(p.label)}</button>`).join('')}
+        </div>
+        <div style="margin-top:8px;display:flex;gap:8px;align-items:center;">
+          <input type="number" id="tela-frames-input" min="17" max="241" step="4" value="${Number(draft.frames) || 73}" style="flex:1;" />
+          <span class="muted-text" style="font-size:12px;flex-shrink:0;" id="tela-duration-label">约 ${((Number(draft.frames) || 73) / 24).toFixed(1)} 秒</span>
+        </div>
+
+        <div class="toggle-row" style="margin-top:12px;">
+          <span class="param-label">生成有声音频</span>
+          <label class="ios-switch"><input type="checkbox" id="tela-audio-toggle" ${draft.audio !== 'off' && draft.audio !== 'none' ? 'checked' : ''} /><span class="ios-slider"></span></label>
+        </div>
+
+        <div style="margin-top:10px;display:flex;gap:8px;align-items:center;">
+          <span class="param-label" style="flex-shrink:0;">固定种子</span>
+          <input type="number" id="tela-seed-input" min="0" value="${Number(draft.seed) || 0}" style="flex:1;" />
+          <button type="button" class="btn btn-outline btn-xs" id="btn-tela-rand-seed">随机</button>
+        </div>
+      </div>
+
+      <div class="surface-card">
+        <div class="card-head-row" style="margin-bottom:4px;">
+          <div class="card-title">最近 Tela 独立任务</div>
+          <button type="button" class="btn btn-outline btn-xs" id="btn-tela-jobs-refresh">刷新</button>
+        </div>
+        <div id="tela-jobs-list"><div class="muted-text" style="font-size:12px;">加载中...</div></div>
+      </div>
+    `;
+
+    renderTelaWorkspaceStatus();
+    renderTelaJobsList();
+
+    $('#btn-tela-ws-launch')?.addEventListener('click', () => $('#btn-tela-launch')?.click());
+    $('#btn-tela-ws-stop')?.addEventListener('click', () => $('#btn-tela-stop')?.click());
+    $('#btn-tela-jobs-refresh')?.addEventListener('click', () => { loadTelaStatus(); loadTelaJobs(); });
+
+    $('#tela-img-upload')?.addEventListener('change', async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      try {
+        showToast('上传首帧图片中...');
+        const fd = new FormData();
+        fd.append('file', file);
+        const res = await api('/api/comfy/input/upload', { method: 'POST', body: fd });
+        draft.imagePath = res.path;
+        draft.comfyName = res.comfyName;
+        saveTelaDraft();
+        renderTelaWorkspace();
+        showToast(`已上传 ${res.comfyName}`);
+        inspectTelaImageDims(draft, res.path, res.comfyName);
+      } catch (err) { showErrorModal(err.message); }
+    });
+    $('#btn-tela-img-pc')?.addEventListener('click', () => {
+      openPcPicker({
+        title: '选择 Tela 首帧图片',
+        filterCategory: 'image',
+        onSelect: async (item) => {
+          try {
+            draft.imagePath = item.path;
+            draft.comfyName = item.name;
+            saveTelaDraft();
+            renderTelaWorkspace();
+            showToast(`已选用 ${item.name}`);
+            inspectTelaImageDims(draft, item.path, '');
+          } catch (err) { showErrorModal(err.message); }
+        }
+      });
+    });
+
+    $('#tela-prompt-input')?.addEventListener('input', (e) => { draft.prompt = e.target.value; saveTelaDraft(); });
+    $('#btn-tela-clear-prompt')?.addEventListener('click', () => {
+      draft.prompt = '';
+      const ta = $('#tela-prompt-input');
+      if (ta) ta.value = '';
+      saveTelaDraft();
+    });
+    $('#tela-neg-input')?.addEventListener('input', (e) => { draft.promptNeg = e.target.value; saveTelaDraft(); });
+    $('#btn-tela-clear-neg')?.addEventListener('click', () => {
+      draft.promptNeg = '';
+      const inp = $('#tela-neg-input');
+      if (inp) inp.value = '';
+      saveTelaDraft();
+    });
+    $('#tela-size-input')?.addEventListener('input', (e) => { draft.size = e.target.value.trim(); saveTelaDraft(); });
+    box.querySelectorAll('[data-tela-size]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        draft.size = btn.dataset.telaSize;
+        saveTelaDraft();
+        renderTelaWorkspace();
+      });
+    });
+    $('#tela-frames-input')?.addEventListener('input', (e) => {
+      draft.frames = Math.max(17, Math.min(241, parseInt(e.target.value, 10) || 73));
+      const lbl = $('#tela-duration-label');
+      if (lbl) lbl.textContent = `约 ${(draft.frames / 24).toFixed(1)} 秒`;
+      saveTelaDraft();
+    });
+    box.querySelectorAll('[data-tela-frames]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        draft.frames = parseInt(btn.dataset.telaFrames, 10) || 73;
+        saveTelaDraft();
+        renderTelaWorkspace();
+      });
+    });
+    $('#tela-audio-toggle')?.addEventListener('change', (e) => { draft.audio = e.target.checked ? 'generate' : 'none'; saveTelaDraft(); });
+    $('#tela-seed-input')?.addEventListener('input', (e) => { draft.seed = Math.max(0, parseInt(e.target.value, 10) || 0); saveTelaDraft(); });
+    $('#btn-tela-rand-seed')?.addEventListener('click', () => {
+      draft.seed = Math.floor(Math.random() * 2147483647);
+      saveTelaDraft();
+      const inp = $('#tela-seed-input');
+      if (inp) inp.value = draft.seed;
+    });
+  }
+
+  function renderWorkflowChips() {
+    const box = $('#workflow-chips');
+    const activeTarget = state.selectedTelaWf || state.pendingWorkflowPath || (state.currentWorkflow && state.currentWorkflow.path);
+    const telaHtml = TELA_VIRTUAL_WFS.map((wf) => {
+      const active = activeTarget === wf.path;
+      return `
+        <button type="button" class="wf-list-item tela-standalone ${active ? 'active' : ''}" data-tela-wf="${escapeHtml(wf.path)}">
+          <div class="wf-list-left">
+            <span class="wf-radio"></span>
+            <div class="wf-list-text">
+              <div class="wf-list-name">${escapeHtml(wf.name)}</div>
+              <div class="wf-list-meta">无需 ComfyUI · 省内存</div>
+            </div>
+          </div>
+          <span class="pill-mini">${escapeHtml(wf.tag)}</span>
+        </button>
+      `;
+    }).join('');
+
+    const comfyHtml = state.workflows
       .map((wf) => {
         const active = activeTarget === wf.path;
         const loading = state.pendingWorkflowPath === wf.path;
@@ -798,9 +1281,23 @@
         `;
       })
       .join('');
-    box.querySelectorAll('.wf-list-item').forEach((btn) => {
+
+    if (!state.workflows.length && !telaHtml) {
+      box.innerHTML = '<div class="muted-text" style="padding:10px;">未找到工作流，请点右上角导入或盘内选取</div>';
+      return;
+    }
+    box.innerHTML = telaHtml + comfyHtml;
+    box.querySelectorAll('[data-tela-wf]').forEach((btn) => {
       btn.addEventListener('click', (e) => {
         e.preventDefault();
+        openTelaStandalone(btn.dataset.telaWf);
+      });
+    });
+    box.querySelectorAll('[data-wf-path]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        state.selectedTelaWf = null;
+        $('#tela-standalone-workspace')?.classList.add('hidden');
         loadWorkflowByPath(btn.dataset.wfPath);
       });
     });
@@ -817,7 +1314,7 @@
     }
 
     const wfMeta = state.workflows.find((w) => w.path === filePath);
-    const sig = wfMeta ? `${wfMeta.mtimeMs}|${wfMeta.size}` : '';
+    const sig = wfMeta ? `${wfMeta.mtimeMs}|${wfMeta.size}|oi${state.objectInfoVersion}` : '';
     const cached = !force && state.workflowCache.get(filePath);
 
     // 0ms instant switch when cached!
@@ -835,7 +1332,12 @@
     try {
       const wf = await api('/api/workflows/load', { method: 'POST', body: JSON.stringify({ path: filePath, force }) });
       if (seq !== state.workflowLoadSeq) return; // Ignore stale out-of-order response
-      state.workflowCache.set(filePath, { sig: sig || `${wf.mtimeMs || ''}|`, wf });
+      const oiVer = typeof wf.objectInfoVersion === 'number' ? wf.objectInfoVersion : state.objectInfoVersion;
+      if (oiVer !== state.objectInfoVersion) {
+        state.objectInfoVersion = oiVer;
+        state.workflowCache.clear();
+      }
+      state.workflowCache.set(filePath, { sig: wfMeta ? `${wfMeta.mtimeMs}|${wfMeta.size}|oi${oiVer}` : `${wf.mtimeMs || ''}|oi${oiVer}`, wf });
       state.pendingWorkflowPath = null;
       setCurrentWorkflow(wf);
     } catch (err) {
@@ -1119,9 +1621,24 @@
         paramsWrap.className = 'stage-params';
 
         for (const n of stage.nodes) {
+          // For RTX VSR, only show fields that match the active resize_type!
+          let rtxResizeType = null;
+          if (stage.key === 'rtx_vsr') {
+            const rtParam = (n.params || []).find((pp) => pp.name === 'resize_type');
+            if (rtParam) rtxResizeType = String(getParamValue(n.nodeId, 'resize_type', rtParam.value) || 'Scale');
+          }
           for (const p of n.params || []) {
             // Hide boilerplate/unused advanced fields on mobile summary
-            if (['add_noise', 'return_with_leftover_noise', 'end_at_step', 'seam_fix_denoise', 'seam_fix_width', 'seam_fix_mask_blur', 'seam_fix_padding', 'force_uniform_tiles', 'batch_size', 'device', 'ratio_preset', 'resize_method', 'divisible_by'].includes(p.name)) {
+            if (['add_noise', 'return_with_leftover_noise', 'end_at_step', 'seam_fix_denoise', 'seam_fix_width', 'seam_fix_mask_blur', 'seam_fix_padding', 'force_uniform_tiles', 'batch_size', 'device', 'divisible_by'].includes(p.name)) {
+              continue;
+            }
+            if (stage.key === 'rtx_vsr' && rtxResizeType) {
+              if (p.name === 'scale' && rtxResizeType !== 'Scale') continue;
+              if (p.name === 'megapixels' && rtxResizeType !== 'Keep Ratio' && rtxResizeType !== 'Preset Ratio') continue;
+              if ((p.name === 'width' || p.name === 'height') && rtxResizeType !== 'Manual') continue;
+              if (p.name === 'ratio_preset' && rtxResizeType !== 'Preset Ratio') continue;
+              if (p.name === 'resize_method' && rtxResizeType !== 'Manual' && rtxResizeType !== 'Preset Ratio') continue;
+            } else if (['ratio_preset', 'resize_method'].includes(p.name)) {
               continue;
             }
             const val = getParamValue(n.nodeId, p.name, p.value);
@@ -1136,7 +1653,9 @@
               f.innerHTML = `<span class="param-label">${escapeHtml(formatParamLabel(p.name, p.label))}</span><select>${p.options.map((o) => `<option value="${escapeHtml(o)}" ${String(o) === sVal ? 'selected' : ''}>${escapeHtml(formatComboOptionLabel(o))}</option>`).join('')}</select>`;
               f.querySelector('select').addEventListener('change', (e) => {
                 setParamValue(n.nodeId, p.name, e.target.value);
-                if (stage.key === 'realesrgan' && p.name === 'model_name') renderPipelineStages();
+                if ((stage.key === 'realesrgan' && p.name === 'model_name') || (stage.key === 'rtx_vsr' && p.name === 'resize_type')) {
+                  renderPipelineStages();
+                }
               });
             } else {
               // Hide raw integer multiplier inside RIFE card since we show friendly target FPS selector right below!
@@ -2404,8 +2923,49 @@
   });
 
   $('#btn-run-workflow').addEventListener('click', async () => {
-    if (!state.currentWorkflow) return;
     const btn = $('#btn-run-workflow');
+    if (state.selectedTelaWf) {
+      const mode = state.selectedTelaWf === '__tela_i2v__' ? 'i2v' : 't2v';
+      const draft = state.telaDraft[mode];
+      const useRand = $('#opt-random-seed').checked;
+      const seed = useRand ? -1 : (Number(draft.seed) || 0);
+      btn.disabled = true;
+      btn.textContent = '提交中...';
+      try {
+        const res = await api('/api/tela/render', {
+          method: 'POST',
+          body: JSON.stringify({
+            mode,
+            prompt: draft.prompt,
+            promptNeg: draft.promptNeg,
+            size: draft.size,
+            frames: draft.frames,
+            seed,
+            audio: draft.audio,
+            imagePath: mode === 'i2v' ? draft.imagePath : '',
+            comfyName: mode === 'i2v' ? draft.comfyName : ''
+          })
+        });
+        if (res.job) {
+          upsertTelaJob(res.job);
+          if (useRand && typeof res.job.seed === 'number') {
+            draft.seed = res.job.seed;
+            saveTelaDraft();
+            const inp = $('#tela-seed-input');
+            if (inp) inp.value = draft.seed;
+          }
+          renderTelaJobsList();
+        }
+        showToast('已直发 Tela 独立渲染队列');
+      } catch (err) {
+        showErrorModal(err.message || 'Tela 提交失败');
+      } finally {
+        btn.disabled = false;
+        btn.innerHTML = '<svg class="ic-xs" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg> 运行';
+      }
+      return;
+    }
+    if (!state.currentWorkflow) return;
     btn.disabled = true;
     btn.textContent = '提交中...';
     try {
@@ -3350,38 +3910,29 @@
       vidBtn.textContent = '转视频';
       vidBtn.addEventListener('click', () => sendTo('图生视频', false));
       footer.appendChild(vidBtn);
+
+      const telaVidBtn = document.createElement('button');
+      telaVidBtn.className = 'btn btn-solid btn-sm';
+      telaVidBtn.textContent = 'Tela 独立视频';
+      telaVidBtn.addEventListener('click', () => {
+        const draft = state.telaDraft.i2v;
+        draft.imagePath = localPath;
+        draft.comfyName = title || localPath.split(/[\\/]/).pop() || '';
+        saveTelaDraft();
+        closeModal('media-modal');
+        switchTab('run');
+        openTelaStandalone('__tela_i2v__');
+        inspectTelaImageDims(draft, localPath, '');
+        showToast('已送入 Tela 独立图生视频');
+      });
+      footer.appendChild(telaVidBtn);
     }
 
     if (localPath && category === 'video') {
       const postBtn = document.createElement('button');
       postBtn.className = 'btn btn-outline btn-sm';
       postBtn.textContent = '超分 / 补帧';
-      postBtn.addEventListener('click', async () => {
-        try {
-          showToast('正在准备视频...');
-          const res = await api('/api/comfy/input/from-local', { method: 'POST', body: JSON.stringify({ localPath }) });
-          const targetWf = state.workflows.find((w) => w.name.includes('视频超分') || w.name.includes('补帧'));
-          if (targetWf) {
-            const wf = await api('/api/workflows/load', { method: 'POST', body: JSON.stringify({ path: targetWf.path }) });
-            closeModal('media-modal');
-            setCurrentWorkflow(wf, false);
-            const loadNode = wf.nodesMeta.find((n) => n.classType === 'LoadVideo');
-            if (loadNode) setParamValue(loadNode.id, 'file', res.comfyName);
-            if (state.enabledStageKeys.size === 0) {
-              const keys = new Set((wf.pipelineStages || []).map((s) => s.key));
-              if (keys.has('rtx_vsr')) state.enabledStageKeys.add('rtx_vsr');
-              if (keys.has('rife_interp')) state.enabledStageKeys.add('rife_interp');
-              saveDraftToLocal();
-            }
-            renderPipelineStages();
-            renderWorkflowNodes();
-            switchTab('run');
-            showToast(`已送入 ${targetWf.name}`);
-          } else {
-            showToast(`已复制 ${res.comfyName} 到 Input`);
-          }
-        } catch (err) { showErrorModal(err.message); }
-      });
+      postBtn.addEventListener('click', () => sendVideoPathToPostProcess(localPath));
       footer.appendChild(postBtn);
     }
 
@@ -3609,28 +4160,121 @@
   $('#picker-dir-up').addEventListener('click', () => { if (state.pickerParent) loadPickerDir(state.pickerParent); });
 
   // ========================
-  // Control Actions
+  // Control Actions (Fast Non-Blocking + Action Lock + Smart Polling)
   // ========================
-  async function triggerLaunchComfy() {
-    try { showToast('正在启动 Comfy Desktop...'); await api('/api/comfy/launch', { method: 'POST' }); setTimeout(refreshComfyStatus, 5000); setTimeout(refreshComfyStatus, 12000); }
-    catch (err) { showErrorModal(err.message); }
-  }
-  async function triggerInterrupt() {
-    try { await api('/api/comfy/interrupt', { method: 'POST' }); showToast('已发送中断'); refreshComfyStatus(); }
-    catch (err) { showErrorModal(err.message); }
+  const activeActionLocks = new Set();
+  async function withActionLock(lockKey, buttons, busyText, fn) {
+    if (activeActionLocks.has(lockKey)) return;
+    activeActionLocks.add(lockKey);
+    const btnList = (Array.isArray(buttons) ? buttons : [buttons]).filter(Boolean);
+    const saved = btnList.map((b) => ({ el: b, html: b.innerHTML, disabled: b.disabled }));
+    for (const b of btnList) {
+      b.disabled = true;
+      if (busyText) b.textContent = busyText;
+    }
+    try {
+      return await fn();
+    } finally {
+      for (const s of saved) {
+        s.el.innerHTML = s.html;
+        s.el.disabled = s.disabled;
+      }
+      activeActionLocks.delete(lockKey);
+    }
   }
 
-  $('#btn-quick-launch').addEventListener('click', triggerLaunchComfy);
-  $('#btn-launch-comfy').addEventListener('click', triggerLaunchComfy);
+  let comfyLaunchPollTimer = null;
+  function stopComfyLaunchPoll() {
+    if (comfyLaunchPollTimer) { clearTimeout(comfyLaunchPollTimer); comfyLaunchPollTimer = null; }
+  }
+  function startComfyLaunchPoll(maxMs = 45000) {
+    stopComfyLaunchPoll();
+    const deadline = Date.now() + maxMs;
+    const tick = async () => {
+      await refreshComfyStatus();
+      if (state.comfyOnline) {
+        stopComfyLaunchPoll();
+        showToast('ComfyUI 已上线就绪');
+        return;
+      }
+      if (Date.now() < deadline) {
+        comfyLaunchPollTimer = setTimeout(tick, 2500);
+      } else {
+        comfyLaunchPollTimer = null;
+      }
+    };
+    comfyLaunchPollTimer = setTimeout(tick, 2500);
+  }
+
+  async function triggerLaunchComfy(forceRestart = false) {
+    await withActionLock('comfy_launch', [$('#btn-launch-comfy'), $('#btn-quick-launch')], forceRestart ? '重启中...' : '启动中...', async () => {
+      try {
+        const res = await api('/api/comfy/launch', {
+          method: 'POST',
+          body: JSON.stringify({ forceRestart: Boolean(forceRestart) })
+        });
+        if (res.alreadyRunning) {
+          showToast('ComfyUI 已在线运行');
+          refreshComfyStatus();
+          return;
+        }
+        if (res.desktopAlreadyOpen && !forceRestart) {
+          const ok = await showConfirmDialog(
+            '检测到桌面端已打开',
+            'Comfy Desktop 窗口已开着，但 8188 后端未运行。\n是否自动重启桌面端以拉起 ComfyUI？',
+            '重启并启动',
+            false
+          );
+          if (ok) {
+            setTimeout(() => triggerLaunchComfy(true), 0);
+          }
+          return;
+        }
+        showToast(res.restarted ? '正在重启 Comfy Desktop 拉起后端...' : '正在启动 Comfy Desktop...');
+        startComfyLaunchPoll(45000);
+      } catch (err) {
+        showErrorModal(err.message);
+      }
+    });
+  }
+
+  async function triggerInterrupt() {
+    await withActionLock('comfy_interrupt', [$('#btn-interrupt-task'), $('#btn-banner-interrupt')], '中断中...', async () => {
+      try {
+        const res = await api('/api/comfy/interrupt', { method: 'POST', body: '{}' });
+        showToast(res.pending ? '中断指令已发出，等待当前采样步结束...' : '已中断当前任务');
+        setTimeout(refreshComfyStatus, res.pending ? 2000 : 500);
+      } catch (err) {
+        showErrorModal(err.message);
+      }
+    });
+  }
+
+  $('#btn-quick-launch').addEventListener('click', () => triggerLaunchComfy(false));
+  $('#btn-launch-comfy').addEventListener('click', () => triggerLaunchComfy(false));
   $('#btn-banner-interrupt').addEventListener('click', triggerInterrupt);
   $('#btn-interrupt-task').addEventListener('click', triggerInterrupt);
-  $('#btn-clear-queue').addEventListener('click', async () => {
-    try { await api('/api/comfy/queue/clear', { method: 'POST', body: '{}' }); showToast('队列已清空'); refreshQueue(); }
-    catch (err) { showErrorModal(err.message); }
+  $('#btn-clear-queue').addEventListener('click', () => {
+    withActionLock('comfy_clear_queue', $('#btn-clear-queue'), '清空中...', async () => {
+      try {
+        const res = await api('/api/comfy/queue/clear', { method: 'POST', body: '{}' });
+        showToast(res.pending ? '清空队列指令已发出...' : '队列已清空');
+        setTimeout(refreshQueue, 400);
+      } catch (err) {
+        showErrorModal(err.message);
+      }
+    });
   });
-  $('#btn-free-vram').addEventListener('click', async () => {
-    try { await api('/api/comfy/free', { method: 'POST', body: JSON.stringify({ unloadModels: true }) }); showToast('已释放显存'); setTimeout(refreshComfyStatus, 1000); }
-    catch (err) { showErrorModal(err.message); }
+  $('#btn-free-vram').addEventListener('click', () => {
+    withActionLock('comfy_free', $('#btn-free-vram'), '释放中...', async () => {
+      try {
+        const res = await api('/api/comfy/free', { method: 'POST', body: JSON.stringify({ unloadModels: true }) });
+        showToast(res.pending ? '清理指令已发出，后台释放显存/内存中...' : '已释放显存与内存');
+        setTimeout(refreshComfyStatus, res.pending ? 2500 : 600);
+      } catch (err) {
+        showErrorModal(err.message);
+      }
+    });
   });
 
   $('#header-status-pill').addEventListener('click', () => { refreshComfyStatus(); showToast('已刷新状态'); });
@@ -3660,45 +4304,94 @@
   }
 
   let telaPollTimer = null;
+  let telaStatusInFlight = null;
+  let telaLaunchDeadline = 0;
+
+  function stopTelaPoll() {
+    if (telaPollTimer) { clearTimeout(telaPollTimer); telaPollTimer = null; }
+  }
+
   async function loadTelaStatus() {
     const el = $('#control-tela-info');
     if (!el) return;
-    try {
-      const t = await api('/api/tela/status');
-      const isReady = Boolean(t.online && (!t.health || t.health.ready !== false));
-      const isLoading = Boolean(t.online && t.health && t.health.ready === false);
-      const statusHtml = isReady
-        ? '<span style="color:var(--green);font-weight:600;">● 运行中 (已就绪)</span>'
-        : isLoading
-          ? '<span style="color:#f59e0b;font-weight:600;">◐ 启动中 (正在加载模型权重...)</span>'
-          : '<span class="muted-text">○ 未启动</span>';
-      el.innerHTML = `
-        <div class="kv-row"><span>服务状态</span>${statusHtml}</div>
-        <div class="kv-row"><span>本地地址</span><code>${escapeHtml(t.url || 'http://127.0.0.1:8765')}</code></div>
-        <div class="kv-row"><span>当前预设</span><code>${escapeHtml(t.preset || 'my-h3')}</code></div>
-      `;
-      if (isLoading && !telaPollTimer) {
-        telaPollTimer = setTimeout(() => { telaPollTimer = null; loadTelaStatus(); }, 2500);
+    if (telaStatusInFlight) return telaStatusInFlight;
+    telaStatusInFlight = (async () => {
+      try {
+        const t = await api('/api/tela/status');
+        state.telaStatus = t;
+        renderTelaWorkspaceStatus();
+        const isReady = Boolean(t.online && (!t.health || t.health.ready !== false));
+        const isLoading = Boolean(t.online && t.health && t.health.ready === false);
+        const statusHtml = isReady
+          ? '<span style="color:var(--green);font-weight:600;">● 运行中 (已就绪)</span>'
+          : isLoading
+            ? '<span style="color:#f59e0b;font-weight:600;">◐ 启动中 (正在加载模型权重...)</span>'
+            : '<span class="muted-text">○ 未启动</span>';
+        el.innerHTML = `
+          <div class="kv-row"><span>服务状态</span>${statusHtml}</div>
+          <div class="kv-row"><span>本地地址</span><code>${escapeHtml(t.url || 'http://127.0.0.1:8765')}</code></div>
+          <div class="kv-row"><span>当前预设</span><code>${escapeHtml(t.preset || 'my-h3')}</code></div>
+        `;
+        if (isReady) {
+          if (telaLaunchDeadline > 0) {
+            telaLaunchDeadline = 0;
+            showToast('Tela 引擎已就绪');
+          }
+          stopTelaPoll();
+        } else if ((isLoading || Date.now() < telaLaunchDeadline) && !telaPollTimer) {
+          telaPollTimer = setTimeout(() => { telaPollTimer = null; loadTelaStatus(); }, 2500);
+        } else if (Date.now() >= telaLaunchDeadline) {
+          telaLaunchDeadline = 0;
+        }
+      } catch {}
+      finally {
+        telaStatusInFlight = null;
       }
-    } catch {}
+    })();
+    return telaStatusInFlight;
   }
 
-  $('#btn-tela-launch')?.addEventListener('click', async () => {
-    try {
-      showToast('正在启动 Tela 引擎（并自动释放 ComfyUI 显存，加载权重约 30 秒）...');
-      await api('/api/tela/launch', { method: 'POST', body: '{}' });
-      setTimeout(loadTelaStatus, 2000);
-      setTimeout(loadTelaStatus, 5000);
-      setTimeout(loadTelaStatus, 10000);
-    } catch (err) { showErrorModal(err.message); }
+  $('#btn-tela-launch')?.addEventListener('click', () => {
+    withActionLock('tela_launch', [$('#btn-tela-launch'), $('#btn-tela-ws-launch')], '启动中...', async () => {
+      try {
+        const res = await api('/api/tela/launch', { method: 'POST', body: '{}' });
+        if (res.alreadyRunning) {
+          showToast('Tela 引擎已在运行');
+          loadTelaStatus();
+          return;
+        }
+        showToast('已启动 Tela 引擎（后台自动加载权重约 20~30 秒）');
+        telaLaunchDeadline = Date.now() + 60000;
+        stopTelaPoll();
+        telaPollTimer = setTimeout(() => { telaPollTimer = null; loadTelaStatus(); }, 2000);
+      } catch (err) {
+        showErrorModal(err.message);
+      }
+    });
   });
-  $('#btn-tela-free')?.addEventListener('click', async () => {
-    try { await api('/api/tela/free', { method: 'POST', body: '{}' }); showToast('已释放 Tela 显存'); loadTelaStatus(); }
-    catch (err) { showErrorModal(err.message); }
+  $('#btn-tela-free')?.addEventListener('click', () => {
+    withActionLock('tela_free', $('#btn-tela-free'), '释放中...', async () => {
+      try {
+        const res = await api('/api/tela/free', { method: 'POST', body: '{}' });
+        showToast(res.pending ? 'Tela 显存释放指令已发出，后台处理中...' : '已释放 Tela 显存');
+        setTimeout(loadTelaStatus, res.pending ? 2000 : 500);
+      } catch (err) {
+        showErrorModal(err.message);
+      }
+    });
   });
-  $('#btn-tela-stop')?.addEventListener('click', async () => {
-    try { await api('/api/tela/stop', { method: 'POST', body: '{}' }); showToast('已停止 Tela 引擎'); setTimeout(loadTelaStatus, 600); }
-    catch (err) { showErrorModal(err.message); }
+  $('#btn-tela-stop')?.addEventListener('click', () => {
+    withActionLock('tela_stop', [$('#btn-tela-stop'), $('#btn-tela-ws-stop')], '停止中...', async () => {
+      try {
+        telaLaunchDeadline = 0;
+        stopTelaPoll();
+        await api('/api/tela/stop', { method: 'POST', body: '{}' });
+        showToast('已停止 Tela 引擎');
+        setTimeout(loadTelaStatus, 400);
+      } catch (err) {
+        showErrorModal(err.message);
+      }
+    });
   });
   $('#btn-tela-refresh')?.addEventListener('click', () => { loadTelaStatus(); showToast('已刷新 Tela 状态'); });
 
