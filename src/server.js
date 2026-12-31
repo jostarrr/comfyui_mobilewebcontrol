@@ -1199,20 +1199,62 @@ app.post('/api/comfy/input/upload', (req, res, next) => {
 });
 
 // Save finger-painted alpha mask PNG straight into ComfyUI input folder
+// Supports lossless full-resolution RGB preservation via Pillow when maskDataUrl + source image are provided
 app.post('/api/comfy/input/upload-mask', (req, res) => {
   try {
-    const { dataUrl, filename } = req.body || {};
+    const { dataUrl, maskDataUrl, sourceComfyName, sourceLocalPath, filename } = req.body || {};
+    const inputDir = getConfig().comfyInputDir;
+    if (!fs.existsSync(inputDir)) fs.mkdirSync(inputDir, { recursive: true });
+    const safeBase = decodeUploadedFilename(filename || `inpaint_mask_${Date.now()}.png`).replace(/\.[^.]+$/, '') + '.png';
+    const dest = getUniqueFilePath(inputDir, safeBase, false);
+
+    // Preferred path: merge untouched full-res original RGB + straight unassociated alpha mask via Pillow
+    let resolvedSrc = '';
+    if (sourceLocalPath) {
+      try {
+        const cand = normalizeWinPath(String(sourceLocalPath));
+        if (cand && fs.existsSync(cand)) resolvedSrc = cand;
+      } catch {}
+    }
+    if (!resolvedSrc && sourceComfyName) {
+      const cand = path.join(inputDir, path.basename(String(sourceComfyName)));
+      if (fs.existsSync(cand)) resolvedSrc = cand;
+    }
+
+    const pyExe = getComfyPythonExe();
+    if (maskDataUrl && typeof maskDataUrl === 'string' && maskDataUrl.includes('base64,') && resolvedSrc && pyExe && fs.existsSync(pyExe)) {
+      const tmpMask = `${dest}.masktmp.png`;
+      try {
+        const maskBuf = Buffer.from(maskDataUrl.split('base64,')[1], 'base64');
+        fs.writeFileSync(tmpMask, maskBuf);
+        const pyCode = [
+          'import sys',
+          'from PIL import Image, ImageOps',
+          'base = ImageOps.exif_transpose(Image.open(sys.argv[1])).convert("RGB")',
+          'stroke = Image.open(sys.argv[2]).convert("RGBA").resize(base.size, Image.Resampling.BILINEAR)',
+          'inv_alpha = stroke.getchannel("A").point(lambda v: 255 - v)',
+          'rgba = base.convert("RGBA")',
+          'rgba.putalpha(inv_alpha)',
+          'rgba.save(sys.argv[3], "PNG", compress_level=3)'
+        ].join('\n');
+        execFileSync(pyExe, ['-c', pyCode, resolvedSrc, tmpMask, dest], { windowsHide: true, timeout: 25000 });
+        const st = fs.statSync(dest);
+        return res.json({ ok: true, comfyName: path.basename(dest), path: dest, size: st.size, losslessRgb: true });
+      } catch (pyErr) {
+        console.warn('[upload-mask] Pillow lossless merge failed, falling back to dataUrl:', pyErr.message);
+        try { if (fs.existsSync(dest)) fs.unlinkSync(dest); } catch {}
+      } finally {
+        try { if (fs.existsSync(tmpMask)) fs.unlinkSync(tmpMask); } catch {}
+      }
+    }
+
     if (!dataUrl || typeof dataUrl !== 'string' || !dataUrl.includes('base64,')) {
       return res.status(400).json({ error: '无效的蒙版图片数据' });
     }
     const base64 = dataUrl.split('base64,')[1];
     const buf = Buffer.from(base64, 'base64');
-    const inputDir = getConfig().comfyInputDir;
-    if (!fs.existsSync(inputDir)) fs.mkdirSync(inputDir, { recursive: true });
-    const safeBase = decodeUploadedFilename(filename || `inpaint_mask_${Date.now()}.png`).replace(/\.[^.]+$/, '') + '.png';
-    const dest = getUniqueFilePath(inputDir, safeBase, false);
     fs.writeFileSync(dest, buf);
-    res.json({ ok: true, comfyName: path.basename(dest), path: dest, size: buf.length });
+    res.json({ ok: true, comfyName: path.basename(dest), path: dest, size: buf.length, losslessRgb: false });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

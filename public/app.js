@@ -178,9 +178,13 @@
     tile_padding: '分块重叠边距',
     seam_fix_mode: '接缝修复',
     tiled_decode: '分块解码',
-    // 局部重绘
+    // 局部重绘 / 蒙版羽化
     expand: '蒙版外扩像素',
-    tapered_corners: '圆角过渡'
+    tapered_corners: '圆角过渡',
+    blur_radius: '羽化模糊半径',
+    sigma: '羽化柔化强度',
+    resize_source: '自动对齐原图尺寸',
+    strength: '融合强度'
   };
 
   const COMBO_VALUE_ZH = {
@@ -822,7 +826,7 @@
   function getWorkflowTag(wf) {
     const n = wf.name || '';
     if (n.includes('Tela')) return n.includes('图生视频') ? 'Tela 图生视频' : 'Tela 文生视频';
-    if (/illustrious|光辉/i.test(n)) return n.includes('局部重绘') ? '光辉重绘' : '光辉文生图';
+    if (/illustrious|光辉/i.test(n)) return (n.includes('图生图') || n.includes('重绘')) ? '光辉图生图/重绘' : '光辉文生图';
     if (n.includes('超分') && n.includes('补帧')) return '超分补帧';
     if (n.includes('图生视频')) return '图生视频';
     if (n.includes('文生视频')) return '文生视频';
@@ -2553,9 +2557,16 @@
     }
 
     const switchHints = getActiveSwitchHints(wf);
+    const maskModeNode = wf.nodesMeta.find((n) => n.classType === 'PrimitiveBoolean' && (n.title || '').includes('蒙版'));
+    const maskModeEnabled = maskModeNode
+      ? Boolean(getParamValue(maskModeNode.id, 'value', wf.prompt?.[maskModeNode.id]?.inputs?.value))
+      : true;
     container.innerHTML = '';
 
     for (const node of list) {
+      if (state.wfViewMode === 'quick' && !q && maskModeNode && !maskModeEnabled && (node.classType === 'GrowMask' || node.classType === 'ImageBlur')) {
+        continue;
+      }
       const card = document.createElement('div');
       // Collapse K2 raw node in quick view since we have the full visual K2 Studio card above!
       const defaultCollapsed = state.wfViewMode === 'quick' && !q && node.classType === 'K2EditorialBuilder';
@@ -2630,17 +2641,31 @@
           if (param.mediaKind === 'image') {
             field.querySelector('.media-paint-mask')?.addEventListener('click', () => {
               const curName = getParamValue(node.id, param.name, param.value);
-              const imgPath = curName && inputDir ? `${inputDir}\\${curName}` : '';
+              state.cleanImageByNode = state.cleanImageByNode || {};
+              const cleanRef = state.cleanImageByNode[node.id];
+              const useClean = curName && curName.startsWith('mask_') && cleanRef && cleanRef.comfyName;
+              const srcName = useClean ? cleanRef.comfyName : curName;
+              const imgPath = srcName && inputDir ? `${inputDir}\\${srcName}` : '';
               if (!imgPath) return showToast('请先上传或选择一张底图');
-              openMaskPainter(rawUrl(imgPath, false), async (dataUrl) => {
+              if (!curName.startsWith('mask_')) {
+                state.cleanImageByNode[node.id] = { comfyName: curName, path: imgPath };
+              }
+              openMaskPainter(rawUrl(imgPath, false), async (dataUrl, maskDataUrl) => {
                 try {
-                  showToast('正在上传蒙版...');
+                  showToast('正在无损合成蒙版...');
                   const res = await api('/api/comfy/input/upload-mask', {
                     method: 'POST',
-                    body: JSON.stringify({ dataUrl, filename: `mask_${curName}` })
+                    body: JSON.stringify({
+                      dataUrl,
+                      maskDataUrl,
+                      sourceComfyName: srcName,
+                      filename: `mask_${srcName}`
+                    })
                   });
                   setParamValue(node.id, param.name, res.comfyName);
-                  showToast(`蒙版已应用：${res.comfyName}`);
+                  const mmNode = state.currentWorkflow?.nodesMeta?.find((n) => n.classType === 'PrimitiveBoolean' && (n.title || '').includes('蒙版'));
+                  if (mmNode) setParamValue(mmNode.id, 'value', true);
+                  showToast(mmNode ? `蒙版已无损应用，已自动开启「局部重绘模式」` : `蒙版已应用：${res.comfyName}`);
                   renderWorkflowNodes();
                 } catch (err) { showErrorModal(err.message); }
               });
@@ -2656,6 +2681,8 @@
               fd.append('file', file);
               const res = await api('/api/comfy/input/upload', { method: 'POST', body: fd });
               setParamValue(node.id, param.name, res.comfyName);
+              state.cleanImageByNode = state.cleanImageByNode || {};
+              state.cleanImageByNode[node.id] = { comfyName: res.comfyName, path: res.path || '' };
               showToast(`已填入 ${res.comfyName}`);
               renderWorkflowNodes();
             } catch (err) { showErrorModal(err.message); }
@@ -2668,6 +2695,8 @@
                 try {
                   const res = await api('/api/comfy/input/from-local', { method: 'POST', body: JSON.stringify({ localPath: item.path }) });
                   setParamValue(node.id, param.name, res.comfyName);
+                  state.cleanImageByNode = state.cleanImageByNode || {};
+                  state.cleanImageByNode[node.id] = { comfyName: res.comfyName, path: item.path };
                   showToast(`已选用 ${res.comfyName}`);
                   renderWorkflowNodes();
                 } catch (err) { showErrorModal(err.message); }
@@ -2675,11 +2704,17 @@
             });
           });
         } else if (param.type === 'BOOLEAN') {
-          field.innerHTML = `<div class="toggle-row"><span class="param-label">${escapeHtml(formatParamLabel(param.name, param.label))}</span><label class="ios-switch"><input type="checkbox" ${val ? 'checked' : ''} /><span class="ios-slider"></span></label></div>`;
+          const isMaskModeSwitch = node.classType === 'PrimitiveBoolean' && (node.title || '').includes('蒙版');
+          const boolLabel = isMaskModeSwitch
+            ? (val ? '当前：局部重绘（仅改涂抹区，背景原像素无损保留）' : '当前：全图图生图（整张图统一重绘融合）')
+            : formatParamLabel(param.name, param.label);
+          field.innerHTML = `<div class="toggle-row"><span class="param-label">${escapeHtml(boolLabel)}</span><label class="ios-switch"><input type="checkbox" ${val ? 'checked' : ''} /><span class="ios-slider"></span></label></div>`;
           field.querySelector('input').addEventListener('change', (e) => {
             setParamValue(node.id, param.name, e.target.checked);
             if (node.classType === 'ComfySwitchNode' && param.name === 'switch') {
               renderK2LauncherCard();
+              renderWorkflowNodes();
+            } else if (isMaskModeSwitch) {
               renderWorkflowNodes();
             }
           });
@@ -3860,30 +3895,55 @@
     footer.prepend(dl);
 
     if (localPath && category === 'image') {
-      const sendTo = async (matchWfName, openPainter = false) => {
+      const sendTo = async (matchWfName, openPainter = false, modeHint = '') => {
         try {
           showToast('正在准备图片...');
           const res = await api('/api/comfy/input/from-local', { method: 'POST', body: JSON.stringify({ localPath }) });
-          const targetWf = state.workflows.find((w) => w.name.includes(matchWfName));
+          const targetWf =
+            state.workflows.find((w) => w.name.includes(matchWfName)) ||
+            (matchWfName === '局部重绘' ? state.workflows.find((w) => w.name.includes('重绘')) : null);
           if (targetWf) {
             const wf = await api('/api/workflows/load', { method: 'POST', body: JSON.stringify({ path: targetWf.path }) });
             closeModal('media-modal');
             setCurrentWorkflow(wf, true);
             const loadNode = wf.nodesMeta.find((n) => n.classType === 'LoadImage');
-            if (loadNode) setParamValue(loadNode.id, 'image', res.comfyName);
+            if (loadNode) {
+              setParamValue(loadNode.id, 'image', res.comfyName);
+              state.cleanImageByNode = state.cleanImageByNode || {};
+              state.cleanImageByNode[loadNode.id] = { comfyName: res.comfyName, path: localPath };
+            }
+            const mmNode = wf.nodesMeta.find((n) => n.classType === 'PrimitiveBoolean' && (n.title || '').includes('蒙版'));
+            const ksNode = wf.nodesMeta.find((n) => n.classType === 'KSampler');
+            if (modeHint === 'i2i') {
+              if (mmNode) setParamValue(mmNode.id, 'value', false);
+              if (ksNode) setParamValue(ksNode.id, 'denoise', 0.5);
+            } else if (modeHint === 'inpaint') {
+              if (mmNode) setParamValue(mmNode.id, 'value', true);
+              if (ksNode) setParamValue(ksNode.id, 'denoise', 0.62);
+            }
             renderWorkflowNodes();
             switchTab('run');
             if (openPainter && loadNode) {
               setTimeout(() => {
-                openMaskPainter(rawUrl(localPath, false), async (dataUrl) => {
-                  const mr = await api('/api/comfy/input/upload-mask', { method: 'POST', body: JSON.stringify({ dataUrl, filename: `mask_${res.comfyName}` }) });
+                openMaskPainter(rawUrl(localPath, false), async (dataUrl, maskDataUrl) => {
+                  const mr = await api('/api/comfy/input/upload-mask', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                      dataUrl,
+                      maskDataUrl,
+                      sourceLocalPath: localPath,
+                      sourceComfyName: res.comfyName,
+                      filename: `mask_${res.comfyName}`
+                    })
+                  });
                   setParamValue(loadNode.id, 'image', mr.comfyName);
+                  if (mmNode) setParamValue(mmNode.id, 'value', true);
                   renderWorkflowNodes();
-                  showToast('蒙版已应用');
+                  showToast('无损蒙版已应用（已开启局部重绘模式）');
                 });
               }, 160);
             } else {
-              showToast(`已送入 ${targetWf.name}`);
+              showToast(modeHint === 'i2i' ? `已送入 ${targetWf.name}（全图图生图模式）` : `已送入 ${targetWf.name}`);
             }
           } else {
             showToast(`已复制 ${res.comfyName} 到 Input`);
@@ -3895,15 +3955,17 @@
         const i2iBtn = document.createElement('button');
         i2iBtn.className = 'btn btn-outline btn-sm';
         i2iBtn.textContent = '图生图';
-        i2iBtn.addEventListener('click', () => sendTo('图生图', false));
+        i2iBtn.addEventListener('click', () => sendTo('图生图', false, 'i2i'));
         footer.appendChild(i2iBtn);
       }
 
-      const inpBtn = document.createElement('button');
-      inpBtn.className = 'btn btn-outline btn-sm';
-      inpBtn.textContent = '局部重绘';
-      inpBtn.addEventListener('click', () => sendTo('局部重绘', true));
-      footer.appendChild(inpBtn);
+      if (state.workflows.some((w) => w.name.includes('局部重绘') || w.name.includes('重绘'))) {
+        const inpBtn = document.createElement('button');
+        inpBtn.className = 'btn btn-outline btn-sm';
+        inpBtn.textContent = '局部重绘';
+        inpBtn.addEventListener('click', () => sendTo('局部重绘', true, 'inpaint'));
+        footer.appendChild(inpBtn);
+      }
 
       const vidBtn = document.createElement('button');
       vidBtn.className = 'btn btn-outline btn-sm';
@@ -4077,7 +4139,9 @@
       };
 
       $('#mask-save-btn').onclick = () => {
-        // Export PNG where painted mask strokes punch alpha=0 holes (exact ComfyUI LoadImage MASK format!)
+        // Export separate stroke-only maskDataUrl (for lossless full-res server Pillow RGB merge)
+        // plus fallback destination-out dataUrl if server Pillow is unavailable.
+        const maskDataUrl = strokeCanvas.toDataURL('image/png');
         const outCanvas = document.createElement('canvas');
         outCanvas.width = w;
         outCanvas.height = h;
@@ -4087,7 +4151,7 @@
         oCtx.drawImage(strokeCanvas, 0, 0);
         const dataUrl = outCanvas.toDataURL('image/png');
         closeModal('mask-modal');
-        if (state.maskCallback) state.maskCallback(dataUrl);
+        if (state.maskCallback) state.maskCallback(dataUrl, maskDataUrl);
       };
 
       openModal('mask-modal');

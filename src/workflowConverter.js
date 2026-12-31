@@ -61,8 +61,11 @@ function computeNodePriority(nodeType, title, params) {
   }
 
   // 2. Image / Video / Audio / Mask inputs (for img2img / inpaint)
-  if (MEDIA_INPUT_NODE_TYPES.has(nodeType) || nodeType === 'GrowMask' || t.includes('loadimage') || t.includes('loadvideo')) {
+  if (MEDIA_INPUT_NODE_TYPES.has(nodeType) || t.includes('loadimage') || t.includes('loadvideo')) {
     return 97;
+  }
+  if (nodeType === 'PrimitiveBoolean' && (t.includes('蒙版') || t.includes('模式') || t.includes('开关'))) {
+    return 96;
   }
 
   // 3. Aspect ratio & resolution
@@ -76,6 +79,9 @@ function computeNodePriority(nodeType, title, params) {
     t.includes('尺寸')
   ) {
     return 95;
+  }
+  if (nodeType === 'GrowMask' || nodeType === 'ImageBlur') {
+    return 94;
   }
 
   // 3.9 Keep pure merge/concat separator nodes below main prompts
@@ -123,6 +129,8 @@ function computeNodePriority(nodeType, title, params) {
     nodeType === 'VAELoader' ||
     nodeType === 'UpscaleModelLoader' ||
     nodeType === 'FrameInterpolationModelLoader' ||
+    nodeType === 'DifferentialDiffusion' ||
+    nodeType === 'ImageCompositeMasked' ||
     nodeType === 'GetImageSize' ||
     nodeType === 'ComfyMathExpression' ||
     (nodeType === 'PrimitiveFloat' && t.includes('基础帧率'))
