@@ -127,6 +127,7 @@
     unet_name: '主模型',
     ckpt_name: '底模',
     clip_name: '文本编码器',
+    stop_at_clip_layer: 'CLIP 跳过层数',
     type: '编码器类型',
     device: '运行设备',
     weight_dtype: '权重精度',
@@ -193,30 +194,30 @@
     '16:9 (Widescreen)': '16:9 横屏宽银幕',
     '21:9 (Ultrawide)': '21:9 超宽电影',
     // RTX VSR modes
-    'VSR Low': '超分·低 (速度快)',
-    'VSR Medium': '超分·中 (均衡)',
-    'VSR High': '超分·高 (推荐)',
-    'VSR Ultra': '超分·极致 (最清晰)',
-    'High Bitrate Low': '高码率修复·低',
-    'High Bitrate Medium': '高码率修复·中',
-    'High Bitrate High': '高码率修复·高',
-    'High Bitrate Ultra': '高码率修复·极致',
-    'Denoise Low': '降噪·低',
-    'Denoise Medium': '降噪·中',
-    'Denoise High': '降噪·高',
-    'Denoise Ultra': '降噪·极致',
-    'Deblur Low': '去模糊·低',
-    'Deblur Medium': '去模糊·中',
-    'Deblur High': '去模糊·高',
-    'Deblur Ultra': '去模糊·极致',
+    'VSR Low': '超分 · 轻度 (速度快)',
+    'VSR Medium': '超分 · 中度 (均衡)',
+    'VSR High': '超分 · 高清推荐 (VSR High)',
+    'VSR Ultra': '超分 · 极致 (最清晰)',
+    'High Bitrate Low': '高码率增强 · 轻度',
+    'High Bitrate Medium': '高码率增强 · 中度',
+    'High Bitrate High': '高码率增强 · 高',
+    'High Bitrate Ultra': '高码率增强 · 极致',
+    'Denoise Low': '去噪 · 轻度',
+    'Denoise Medium': '去噪 · 中度',
+    'Denoise High': '去噪 · 高',
+    'Denoise Ultra': '去噪 · 极致',
+    'Deblur Low': '去模糊锐化 · 轻度',
+    'Deblur Medium': '去模糊锐化 · 中度',
+    'Deblur High': '去模糊锐化 · 高',
+    'Deblur Ultra': '去模糊锐化 · 极致',
     // Resize types & DenoResolutionSetup modes
-    'Scale': '按倍数缩放',
-    'Keep Ratio': '保持比例(按像素)',
+    'Scale': '按倍率放大（推荐）',
+    'Keep Ratio': '按总像素（保持原比例）',
     'Keep Input Ratio': '自动跟随原图比例（推荐）',
-    'Manual': '手动指定宽高',
+    'Manual': '手动指定宽 × 高',
     'Manual Input': '自定义宽高 (px)',
-    'Preset Ratio': '自定义固定比例（自动裁切）',
-    'Same Size': '保持原尺寸',
+    'Preset Ratio': '预设比例 + 总像素（自动裁切）',
+    'Same Size': '保持原尺寸（仅增强画质）',
     'Center Crop (Fill)': '居中裁切填满（不拉伸变形）',
     'Crop Position (Fill)': '按坐标裁切填满（不拉伸）',
     'Fit (Letterbox/Pillarbox)': '完整保留原图（黑边补齐）',
@@ -233,52 +234,34 @@
     'area': 'area（缩小清晰）',
     'nearest-exact': 'nearest（像素硬边）',
     // Samplers & Schedulers
-    'res_multistep': 'res_multistep（H3官方推荐）',
+    'res_multistep': 'res_multistep（H3 官方推荐）',
     'euler': 'euler（快速稳定推荐）',
-    'euler_ancestral': 'euler_ancestral（变化丰富）',
-    'dpmpp_2m': 'dpmpp_2m（细腻）',
+    'euler_ancestral': 'euler_ancestral（光辉/动漫推荐）',
+    'dpmpp_2m': 'dpmpp_2m（细腻稳重）',
+    'dpmpp_2m_sde': 'dpmpp_2m_sde（细节丰富）',
+    'dpmpp_sde': 'dpmpp_sde（随机质感）',
     'simple': 'simple（简洁推荐）',
     'karras': 'karras（柔和过渡）',
-    'normal': 'normal（标准）',
+    'normal': 'normal（标准推荐）',
+    'sgm_uniform': 'sgm_uniform（均匀步进）',
+    'ddim_uniform': 'ddim_uniform（均匀采样）',
+    'exponential': 'exponential（指数衰减）',
     'beta': 'beta（对比增强）',
     // Video format / misc
     'generate': '自动生成同步音频（推荐）',
     'forced': '强制保留参考音频',
-    'none': '静音（不生成音频）',
+    'none': '关闭 / 静音',
     'auto': '自动',
     'mp4': 'MP4（通用推荐）',
     'mkv': 'MKV',
     'webm': 'WebM',
     'mov': 'MOV',
-    'none': '无 / 不提前编码',
     'default': '默认',
     'Chess': '棋盘格',
     'Linear': '线性顺序',
     'None': '关闭',
     'Half Tile': '半块修复',
-    'Half Tile + Intersections': '半块+交界修复',
-    // RTX VSR resize_type & modes
-    'Scale': '按倍率放大（推荐）',
-    'Keep Ratio': '按总像素（保持原比例）',
-    'Manual': '手动指定宽 × 高',
-    'Preset Ratio': '预设比例 + 总像素',
-    'Same Size': '保持原尺寸（仅增强画质）',
-    'VSR Low': '超分 · 轻度 (VSR Low)',
-    'VSR Medium': '超分 · 中度 (VSR Medium)',
-    'VSR High': '超分 · 高清推荐 (VSR High)',
-    'VSR Ultra': '超分 · 极致 (VSR Ultra)',
-    'High Bitrate Low': '高码率增强 · 轻度',
-    'High Bitrate Medium': '高码率增强 · 中度',
-    'High Bitrate High': '高码率增强 · 高',
-    'High Bitrate Ultra': '高码率增强 · 极致',
-    'Denoise Low': '去噪 · 轻度',
-    'Denoise Medium': '去噪 · 中度',
-    'Denoise High': '去噪 · 高',
-    'Denoise Ultra': '去噪 · 极致',
-    'Deblur Low': '去模糊锐化 · 轻度',
-    'Deblur Medium': '去模糊锐化 · 中度',
-    'Deblur High': '去模糊锐化 · 高',
-    'Deblur Ultra': '去模糊锐化 · 极致'
+    'Half Tile + Intersections': '半块+交界修复'
   };
 
   function formatParamLabel(name, fallback) {
@@ -839,12 +822,14 @@
   function getWorkflowTag(wf) {
     const n = wf.name || '';
     if (n.includes('Tela')) return n.includes('图生视频') ? 'Tela 图生视频' : 'Tela 文生视频';
+    if (/illustrious|光辉/i.test(n)) return n.includes('局部重绘') ? '光辉重绘' : '光辉文生图';
     if (n.includes('超分') && n.includes('补帧')) return '超分补帧';
     if (n.includes('图生视频')) return '图生视频';
     if (n.includes('文生视频')) return '文生视频';
     if (n.includes('局部重绘')) return '局部重绘';
     if (n.includes('图生图')) return '图生图';
     if (n.includes('超分')) return '超分';
+    if (/krea/i.test(n)) return 'Krea2 文生图';
     if (n.includes('全能') || n.includes('文生图')) return '文生图';
     return '工作流';
   }
@@ -2086,6 +2071,12 @@
     return Boolean(state.currentWorkflow?.nodesMeta?.some((nd) => /MiniMaxH3|CreateVideo|SaveVideo|LoadVideo/i.test(nd.classType)));
   }
 
+  function isCurrentWorkflowIllustrious() {
+    const n = state.currentWorkflow?.name || '';
+    if (/illustrious|noobai|光辉|sdxl/i.test(n)) return true;
+    return Boolean(state.currentWorkflow?.nodesMeta?.some((nd) => nd.classType === 'CheckpointLoaderSimple'));
+  }
+
   function buildGroupedLoraOptionsHtml(availableLoras, selectedValue = null) {
     const favs = [];
     const groups = new Map();
@@ -2098,14 +2089,20 @@
       groups.get(gk).push(l);
     }
     const preferVideo = isCurrentWorkflowVideo();
+    const preferIllu = !preferVideo && isCurrentWorkflowIllustrious();
     const sortedKeys = [...groups.keys()].sort((a, b) => {
       const score = (k) => {
         if (preferVideo) {
           if (/minimax|h3/i.test(k)) return 0;
+          if (/krea|illustrious/i.test(k)) return 2;
+        } else if (preferIllu) {
+          if (/illustrious|sdxl|noob/i.test(k)) return 0;
           if (/krea/i.test(k)) return 2;
+          if (/minimax|h3/i.test(k)) return 3;
         } else {
           if (/krea/i.test(k)) return 0;
-          if (/minimax|h3/i.test(k)) return 2;
+          if (/illustrious/i.test(k)) return 2;
+          if (/minimax|h3/i.test(k)) return 3;
         }
         return 1;
       };
@@ -2114,6 +2111,7 @@
     });
 
     const folderDisplay = (k) => {
+      if (/illustrious_lora/i.test(k)) return 'Illustrious 光辉专用 LoRA';
       if (/minimax_h3_lora/i.test(k)) return 'MiniMax H3 专用 LoRA';
       if (/krea2_lora/i.test(k)) return 'Krea2 专用 LoRA';
       return k;
@@ -3893,11 +3891,13 @@
         } catch (err) { showErrorModal(err.message); }
       };
 
-      const i2iBtn = document.createElement('button');
-      i2iBtn.className = 'btn btn-outline btn-sm';
-      i2iBtn.textContent = '图生图';
-      i2iBtn.addEventListener('click', () => sendTo('图生图', false));
-      footer.appendChild(i2iBtn);
+      if (state.workflows.some((w) => w.name.includes('图生图'))) {
+        const i2iBtn = document.createElement('button');
+        i2iBtn.className = 'btn btn-outline btn-sm';
+        i2iBtn.textContent = '图生图';
+        i2iBtn.addEventListener('click', () => sendTo('图生图', false));
+        footer.appendChild(i2iBtn);
+      }
 
       const inpBtn = document.createElement('button');
       inpBtn.className = 'btn btn-outline btn-sm';

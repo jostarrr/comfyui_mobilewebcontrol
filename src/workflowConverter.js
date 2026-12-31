@@ -119,6 +119,7 @@ function computeNodePriority(nodeType, title, params) {
     nodeType === 'UNETLoader' ||
     nodeType === 'CheckpointLoaderSimple' ||
     nodeType === 'CLIPLoader' ||
+    nodeType === 'CLIPSetLastLayer' ||
     nodeType === 'VAELoader' ||
     nodeType === 'UpscaleModelLoader' ||
     nodeType === 'FrameInterpolationModelLoader' ||
